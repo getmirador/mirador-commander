@@ -655,6 +655,7 @@ const SHORTCUTS: [string, string][] = [
   ["Ctrl+D", "Directory Hotlist (bookmarks)"],
   ["Ctrl+H", "Toggle hidden files"],
   ["Ctrl+L", "Edit path bar directly"],
+  ["Type letters", "Quick search (jump to matching file/folder; ↑/↓ cycle, Esc close)"],
   ["/ or Ctrl+S", "Quick filter current pane"],
   ["Ctrl+R", "Refresh both panes"],
   ["Alt+Enter", "Properties & permissions (chmod)"],

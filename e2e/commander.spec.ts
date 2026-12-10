@@ -42,6 +42,15 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await expect(pane(page, "right").locator('[data-entry-name="src"]')).toBeVisible();
   });
 
+  await test.step("typing in the file list jumps to the matching folder/file (Quick Search)", async () => {
+    await pane(page, "left").locator('[data-entry-name="docs"]').click();
+    await page.keyboard.type("re");
+    await expect(pane(page, "left").locator(".quick-search-bar")).toContainText("re");
+    await expect(pane(page, "left").locator('[data-entry-name="README.md"]')).toHaveClass(/cursor/);
+    await page.keyboard.press("Escape");
+    await expect(pane(page, "left").locator(".quick-search-bar")).toHaveCount(0);
+  });
+
   await test.step("navigates panes, creates a folder (F7), copies a file across panes (F5), and views/edits (F3/F4)", async () => {
     // Enter docs in right pane
     await pane(page, "right").locator('[data-entry-name="docs"]').dblclick();
@@ -50,6 +59,19 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     // Enter src in left pane
     await pane(page, "left").locator('[data-entry-name="src"]').dblclick();
     await expect(pane(page, "left").locator('[data-entry-name="alpha.ts"]')).toBeVisible();
+
+    // Switching to another conversation in the sidebar and switching back preserves both panes without resetting
+    const firstConvUrl = page.url();
+    await page.getByRole("button", { name: "+ New conversation" }).click();
+    await expect(page).not.toHaveURL(firstConvUrl);
+    await page.locator(".canvas-panel:visible .workspace-tab-toggle", { hasText: "Commander" }).click();
+    await expect(pane(page, "left").locator('[data-entry-name="alpha.ts"]')).toBeVisible();
+    await expect(pane(page, "right").locator('[data-entry-name="notes.txt"]')).toBeVisible();
+    // Click back to the first conversation in the sidebar (Commander stays open there with both panes intact)
+    await page.locator("nav li").last().click();
+    await expect(page).toHaveURL(firstConvUrl);
+    await expect(pane(page, "left").locator('[data-entry-name="alpha.ts"]')).toBeVisible();
+    await expect(pane(page, "right").locator('[data-entry-name="notes.txt"]')).toBeVisible();
 
     // F7 create a folder in left pane (src/sub)
     await tab(page).locator(".fkey-bar").getByRole("button", { name: /Mkdir/ }).click();

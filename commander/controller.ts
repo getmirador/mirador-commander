@@ -44,6 +44,7 @@ interface SavedLayout {
   panes: Record<PaneId, PaneState>;
   activePane: PaneId;
   revision?: number;
+  lastSavedBy?: string;
 }
 
 const selectionByScope = new Map<string, SelectionRecord>();
@@ -114,6 +115,7 @@ function readLayout(storage: CanvasPluginStorage, key: string, fallbackFolder: s
     panes: saved.panes,
     activePane: saved.activePane === "right" ? "right" : "left",
     revision: typeof saved.revision === "number" ? saved.revision : 1,
+    lastSavedBy: typeof saved.lastSavedBy === "string" ? saved.lastSavedBy : undefined,
   };
 }
 
@@ -147,6 +149,7 @@ export function buildHostState(options: ScopeOptions): CommanderHostState {
     activePane: layout.activePane,
     prefs,
     revision: layout.revision ?? 1,
+    lastSavedBy: layout.lastSavedBy,
   };
 }
 
@@ -183,6 +186,7 @@ export function setWorkspacePanePaths(
   updatePane("right", paths.right);
   if (paths.activePane) layout.activePane = paths.activePane;
   layout.revision = (layout.revision ?? 1) + 1;
+  layout.lastSavedBy = "tool";
   storage.set(LAYOUT_KEY, layout);
   return layout;
 }
@@ -203,13 +207,15 @@ export function handleCommanderAction(rawAction: unknown, options: ScopeOptions)
       const next: SavedLayout = {
         panes: action.panes,
         activePane: action.activePane,
-        revision: current.revision ?? 1,
+        revision: (current.revision ?? 1) + 1,
+        lastSavedBy: action.clientId,
       };
       options.storage.set(layoutKey, next);
       if (action.prefs) {
         const merged: CommanderPrefs = { ...readPrefs(options.sharedStorage), ...action.prefs };
         options.sharedStorage.set(PREFS_KEY, merged);
       }
+      options.onChanged();
       return { ok: true };
     }
 

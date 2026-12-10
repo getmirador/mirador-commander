@@ -93,8 +93,10 @@ export interface CommanderHostState {
   panes: Record<PaneId, PaneState>;
   activePane: PaneId;
   prefs: CommanderPrefs;
-  /** Version bumped whenever a tool or background action mutates pane state. */
+  /** Version bumped whenever pane state changes. */
   revision: number;
+  /** View instance id that initiated the latest layout save, so it can ignore its own echo. */
+  lastSavedBy?: string;
 }
 
 export interface DirectoryListing {
@@ -248,7 +250,7 @@ export interface SelectionRecord {
 
 export type CommanderAction =
   | { kind: "list"; path: string; showHidden: boolean; sortField: SortField; sortDir: SortDir }
-  | { kind: "save-layout"; panes: Record<PaneId, PaneState>; activePane: PaneId; prefs?: Partial<CommanderPrefs> }
+  | { kind: "save-layout"; panes: Record<PaneId, PaneState>; activePane: PaneId; prefs?: Partial<CommanderPrefs>; clientId?: string }
   | { kind: "record-selection"; selection: SelectionRecord }
   | { kind: "copy"; sources: string[]; destDir: string; policy: ConflictPolicy }
   | { kind: "move"; sources: string[]; destDir: string; policy: ConflictPolicy }

@@ -107,5 +107,22 @@ describe("host integration", () => {
     const updatedState = (await host.workspaceTab!.state(tabCtx)) as CommanderHostState;
     expect(updatedState.activePane).toBe("right");
     expect(updatedState.panes.right.tabs[0]!.path).toBe(subDir);
+
+    // Saving layout updates revision, records clientId, and calls changed() so Mirador caches the new panes
+    const beforeChanged = changedCalls;
+    await host.workspaceTab!.action!(
+      {
+        kind: "save-layout",
+        panes: updatedState.panes,
+        activePane: "left",
+        clientId: "view-abc",
+      },
+      tabCtx,
+    );
+    expect(changedCalls).toBe(beforeChanged + 1);
+    const afterSave = (await host.workspaceTab!.state(tabCtx)) as CommanderHostState;
+    expect(afterSave.activePane).toBe("left");
+    expect(afterSave.lastSavedBy).toBe("view-abc");
+    expect(afterSave.revision).toBeGreaterThan(updatedState.revision);
   });
 });

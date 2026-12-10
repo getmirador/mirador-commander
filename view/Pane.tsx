@@ -13,6 +13,12 @@ import {
   PlusIcon,
 } from "./icons.tsx";
 
+export interface QuickSearchDisplay {
+  query: string;
+  matchCount: number;
+  matchOrdinal: number;
+}
+
 export interface PaneViewProps {
   paneId: PaneId;
   active: boolean;
@@ -26,6 +32,7 @@ export interface PaneViewProps {
   filterOpen: boolean;
   filterText: string;
   editingPath: boolean;
+  quickSearch: QuickSearchDisplay | null;
   onActivate(): void;
   onNavigate(path: string): void;
   onBack(): void;
@@ -41,6 +48,8 @@ export interface PaneViewProps {
   onFilterToggle(open: boolean): void;
   onFilterChange(text: string): void;
   onEditingPathChange(editing: boolean): void;
+  onQuickSearchStep(step: -1 | 1): void;
+  onQuickSearchClose(): void;
   onDropEntries(sourcePane: PaneId, paths: string[], targetDir: string, copyMode: boolean): void;
   onContextMenu(e: React.MouseEvent, entry: FileEntry | null): void;
 }
@@ -73,6 +82,7 @@ export function PaneView(props: PaneViewProps) {
     filterOpen,
     filterText,
     editingPath,
+    quickSearch,
     onActivate,
     onNavigate,
     onBack,
@@ -88,6 +98,8 @@ export function PaneView(props: PaneViewProps) {
     onFilterToggle,
     onFilterChange,
     onEditingPathChange,
+    onQuickSearchStep,
+    onQuickSearchClose,
     onDropEntries,
     onContextMenu,
   } = props;
@@ -469,6 +481,61 @@ export function PaneView(props: PaneViewProps) {
           <div className="pane-empty">{filterText ? `No entries matching "${filterText}".` : "Empty folder"}</div>
         )}
       </div>
+
+      {/* Quick Search (type-to-jump) bar */}
+      {quickSearch && (
+        <div
+          className={`quick-search-bar ${quickSearch.matchCount === 0 ? "no-match" : ""}`}
+          role="status"
+          aria-label="Quick search"
+        >
+          <span className="qs-label">Quick search:</span>
+          <span className="qs-query mono">{quickSearch.query}</span>
+          <span className="qs-count">
+            {quickSearch.matchCount === 0
+              ? "No match"
+              : `${quickSearch.matchOrdinal + 1}/${quickSearch.matchCount}`}
+          </span>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={quickSearch.matchCount <= 1}
+            title="Previous match (↑)"
+            aria-label="Previous match"
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickSearchStep(-1);
+            }}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={quickSearch.matchCount <= 1}
+            title="Next match (↓)"
+            aria-label="Next match"
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickSearchStep(1);
+            }}
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Close quick search (Esc)"
+            aria-label="Close quick search"
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickSearchClose();
+            }}
+          >
+            <CloseIcon />
+          </button>
+        </div>
+      )}
 
       {/* Pane Footer */}
       <div className="pane-footer">

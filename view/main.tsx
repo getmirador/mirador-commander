@@ -19,6 +19,7 @@ import type {
   UndoAction,
 } from "../commander/model.ts";
 import { matchesPattern } from "../commander/pattern.ts";
+import { resolveQuickSearch } from "../commander/quick-search.ts";
 import { basenameOf, failureText, parentOf, sendAction } from "./bridge.ts";
 import {
   AskAgentDialog,
@@ -92,6 +93,7 @@ function CommanderApp() {
   const [activePane, setActivePane] = useState<PaneId>("left");
   const [splitRatio, setSplitRatio] = useState(0.5);
   const lastRevisionRef = useRef<number>(0);
+  const clientIdRef = useRef<string>(`view-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
 
   const [listings, setListings] = useState<Record<PaneId, DirectoryListing | null>>({ left: null, right: null });
   const [loadingPane, setLoadingPane] = useState<Record<PaneId, boolean>>({ left: false, right: false });
@@ -103,12 +105,16 @@ function CommanderApp() {
     right: { open: false, text: "" },
   });
   const [editingPathPane, setEditingPathPane] = useState<PaneId | null>(null);
+  const [quickSearch, setQuickSearch] = useState<{ paneId: PaneId; query: string } | null>(null);
   const [dialog, setDialog] = useState<ActiveDialog | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [draggingSplit, setDraggingSplit] = useState(false);
 
   const shellRef = useRef<HTMLDivElement>(null);
+  const focusShell = () => {
+    shellRef.current?.focus({ preventScroll: true });
+  };
   const panesContainerRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -123,8 +129,10 @@ function CommanderApp() {
   useEffect(() => {
     return window.mirador.onState((incoming) => {
       setHostState(incoming);
-      if (lastRevisionRef.current === 0 || incoming.revision !== lastRevisionRef.current) {
-        lastRevisionRef.current = incoming.revision;
+      const isInitial = lastRevisionRef.current === 0;
+      const isExternalChange = incoming.revision !== lastRevisionRef.current && incoming.lastSavedBy !== clientIdRef.current;
+      lastRevisionRef.current = incoming.revision;
+      if (isInitial || isExternalChange) {
         setPanes(incoming.panes);
         setActivePane(incoming.activePane);
         setSplitRatio(incoming.prefs.splitRatio);
@@ -132,18 +140,33 @@ function CommanderApp() {
     });
   }, []);
 
-  // Persist pane layout to Mirador storage (debounced).
-  const scheduleSave = useCallback((nextPanes: Record<PaneId, PaneState>, nextActive: PaneId, nextRatio?: number) => {
+  // Persist pane layout to Mirador storage immediately (debounced only for continuous splitter drag).
+  const persistLayout = useCallback((nextPanes: Record<PaneId, PaneState>, nextActive: PaneId, nextRatio?: number, debounceMs = 0) => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
+    const sendSave = () => {
       void sendAction({
         kind: "save-layout",
         panes: nextPanes,
         activePane: nextActive,
+        clientId: clientIdRef.current,
         ...(nextRatio !== undefined && { prefs: { splitRatio: nextRatio } }),
       }).catch(() => {});
-    }, 250);
+    };
+    if (debounceMs > 0) saveTimerRef.current = setTimeout(sendSave, debounceMs);
+    else sendSave();
   }, []);
+
+  const activatePane = useCallback(
+    (paneId: PaneId) => {
+      if (activePane !== paneId) {
+        setQuickSearch(null);
+        setActivePane(paneId);
+        if (panes) persistLayout(panes, paneId);
+      }
+      focusShell();
+    },
+    [activePane, panes, persistLayout],
+  );
 
   const refreshPane = useCallback(async (paneId: PaneId, tab: PaneTabState) => {
     if (tab.virtualSearch) return;
@@ -240,12 +263,12 @@ function CommanderApp() {
       setPanes((prev) => {
         if (!prev) return prev;
         const next = updater(prev);
-        scheduleSave(next, nextActive ?? activePane);
+        persistLayout(next, nextActive ?? activePane);
         return next;
       });
       if (nextActive) setActivePane(nextActive);
     },
-    [activePane, scheduleSave],
+    [activePane, persistLayout],
   );
 
   const updateActiveTab = useCallback(
@@ -268,6 +291,7 @@ function CommanderApp() {
 
   const navigatePane = useCallback(
     (paneId: PaneId, nextPath: string) => {
+      setQuickSearch(null);
       setSelections((prev) => ({ ...prev, [paneId]: new Set() }));
       setCursors((prev) => ({ ...prev, [paneId]: 0 }));
       setFilters((prev) => ({ ...prev, [paneId]: { open: false, text: "" } }));
@@ -288,6 +312,7 @@ function CommanderApp() {
   );
 
   const goBack = (paneId: PaneId) => {
+    setQuickSearch(null);
     setSelections((prev) => ({ ...prev, [paneId]: new Set() }));
     setCursors((prev) => ({ ...prev, [paneId]: 0 }));
     updateActiveTab(paneId, (tab) => {
@@ -299,6 +324,7 @@ function CommanderApp() {
   };
 
   const goForward = (paneId: PaneId) => {
+    setQuickSearch(null);
     setSelections((prev) => ({ ...prev, [paneId]: new Set() }));
     setCursors((prev) => ({ ...prev, [paneId]: 0 }));
     updateActiveTab(paneId, (tab) => {
@@ -346,6 +372,7 @@ function CommanderApp() {
   };
 
   const selectTab = (paneId: PaneId, tabId: string) => {
+    setQuickSearch(null);
     setSelections((prev) => ({ ...prev, [paneId]: new Set() }));
     setCursors((prev) => ({ ...prev, [paneId]: 0 }));
     updatePanes((prev) => ({ ...prev, [paneId]: { ...prev[paneId], activeTabId: tabId } }));
@@ -565,7 +592,7 @@ function CommanderApp() {
     };
     const onUp = () => {
       setDraggingSplit(false);
-      if (panes) scheduleSave(panes, activePane, splitRatio);
+      if (panes) persistLayout(panes, activePane, splitRatio, 100);
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -573,7 +600,7 @@ function CommanderApp() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
-  }, [draggingSplit, panes, activePane, splitRatio, scheduleSave]);
+  }, [draggingSplit, panes, activePane, splitRatio, persistLayout]);
 
   // Dismiss context menu on click outside.
   useEffect(() => {
@@ -582,6 +609,37 @@ function CommanderApp() {
     window.addEventListener("click", dismiss);
     return () => window.removeEventListener("click", dismiss);
   }, [contextMenu]);
+
+  const applyQuickSearch = useCallback(
+    (paneId: PaneId, nextQuery: string, step: -1 | 0 | 1 = 0) => {
+      const tab = paneId === "left" ? leftTab : rightTab;
+      if (!tab) return;
+      const entries = paneId === "left" ? visibleLeft : visibleRight;
+      const offset = hasParentRow(listings[paneId], tab) ? 1 : 0;
+      const currentEntryIdx = Math.max(0, cursors[paneId] - offset);
+      const match = resolveQuickSearch(entries, nextQuery, currentEntryIdx, step);
+      setQuickSearch({ paneId, query: nextQuery });
+      if (match) {
+        setCursors((prev) => ({ ...prev, [paneId]: match.entryIndex + offset }));
+      }
+    },
+    [leftTab, rightTab, visibleLeft, visibleRight, listings, cursors],
+  );
+
+  const quickSearchDisplayFor = (paneId: PaneId) => {
+    if (!quickSearch || quickSearch.paneId !== paneId) return null;
+    const tab = tabFor(paneId);
+    if (!tab) return null;
+    const entries = visibleFor(paneId);
+    const offset = hasParentRow(listings[paneId], tab) ? 1 : 0;
+    const currentEntryIdx = Math.max(0, cursors[paneId] - offset);
+    const match = resolveQuickSearch(entries, quickSearch.query, currentEntryIdx, 0);
+    return {
+      query: quickSearch.query,
+      matchCount: match?.matches.length ?? 0,
+      matchOrdinal: match?.matchOrdinal ?? 0,
+    };
+  };
 
   // Global Total Commander keyboard handler.
   useEffect(() => {
@@ -600,9 +658,47 @@ function CommanderApp() {
       const currentEntry = cursorEntryOf(activePane);
       const mod = e.ctrlKey || e.metaKey;
 
+      // Active Quick Search (type-to-jump) intercepts Escape, Backspace, ↑/↓ cycling, Enter, and printable chars.
+      if (quickSearch && quickSearch.paneId === activePane) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setQuickSearch(null);
+          return;
+        }
+        if (e.key === "Backspace" && !mod && !e.altKey) {
+          e.preventDefault();
+          const trimmed = quickSearch.query.slice(0, -1);
+          if (!trimmed) setQuickSearch(null);
+          else applyQuickSearch(activePane, trimmed, 0);
+          return;
+        }
+        if (e.key === "ArrowDown" && !mod && !e.altKey && !e.shiftKey) {
+          e.preventDefault();
+          applyQuickSearch(activePane, quickSearch.query, 1);
+          return;
+        }
+        if (e.key === "ArrowUp" && !mod && !e.altKey && !e.shiftKey) {
+          e.preventDefault();
+          applyQuickSearch(activePane, quickSearch.query, -1);
+          return;
+        }
+        if (e.key === "Enter" && !e.altKey && !mod) {
+          e.preventDefault();
+          setQuickSearch(null);
+          if (showParent && currentIdx === 0) goUp(activePane);
+          else if (currentEntry) openEntry(activePane, currentEntry);
+          return;
+        }
+        if (e.key.length === 1 && !mod && !e.altKey) {
+          e.preventDefault();
+          applyQuickSearch(activePane, quickSearch.query + e.key, 0);
+          return;
+        }
+      }
+
       if (e.key === "Tab") {
         e.preventDefault();
-        setActivePane(oppositeOf(activePane));
+        activatePane(oppositeOf(activePane));
         return;
       }
       if (e.key === "ArrowDown") {
@@ -826,12 +922,19 @@ function CommanderApp() {
           e.preventDefault();
           mirrorPane();
         }
+        return;
+      }
+
+      // Start Quick Search (type-to-jump) when typing any regular character directly in the file list.
+      if (!mod && !e.altKey && e.key.length === 1 && ![" ", "+", "-", "*", "/", "?"].includes(e.key)) {
+        e.preventDefault();
+        applyQuickSearch(activePane, e.key, 0);
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dialog, editingPathPane, panes, activePane, listings, cursors, selections, filters, dirSizes, refreshBoth]);
+  }, [dialog, editingPathPane, quickSearch, panes, activePane, listings, cursors, selections, filters, dirSizes, refreshBoth, applyQuickSearch, activatePane]);
 
   if (!hostState || !panes || !leftTab || !rightTab) {
     return <div className="pane-empty">Loading Commander…</div>;
@@ -962,7 +1065,8 @@ function CommanderApp() {
             filterOpen={filters.left.open}
             filterText={filters.left.text}
             editingPath={editingPathPane === "left"}
-            onActivate={() => setActivePane("left")}
+            quickSearch={quickSearchDisplayFor("left")}
+            onActivate={() => activatePane("left")}
             onNavigate={(p) => navigatePane("left", p)}
             onBack={() => goBack("left")}
             onForward={() => goForward("left")}
@@ -971,12 +1075,17 @@ function CommanderApp() {
             onNewTab={() => newTab("left")}
             onCloseTab={(id) => closeTab("left", id)}
             onSort={(f) => toggleSort("left", f)}
-            onCursorChange={(idx) => setCursors((prev) => ({ ...prev, left: idx }))}
+            onCursorChange={(idx) => {
+              setQuickSearch(null);
+              setCursors((prev) => ({ ...prev, left: idx }));
+            }}
             onToggleSelect={(path, idx, range) => toggleSelectRow("left", path, idx, range)}
             onOpenEntry={(entry) => openEntry("left", entry)}
             onFilterToggle={(open) => setFilters((prev) => ({ ...prev, left: { ...prev.left, open } }))}
             onFilterChange={(text) => setFilters((prev) => ({ ...prev, left: { ...prev.left, text } }))}
             onEditingPathChange={(ed) => setEditingPathPane(ed ? "left" : null)}
+            onQuickSearchStep={(step) => quickSearch && applyQuickSearch("left", quickSearch.query, step)}
+            onQuickSearchClose={() => setQuickSearch(null)}
             onDropEntries={(_src, paths, targetDir, copyMode) => void executeTransfer(copyMode ? "copy" : "move", paths, targetDir, "ask")}
             onContextMenu={(e, entry) => {
               e.preventDefault();
@@ -993,7 +1102,7 @@ function CommanderApp() {
           onMouseDown={() => setDraggingSplit(true)}
           onDoubleClick={() => {
             setSplitRatio(0.5);
-            scheduleSave(panes, activePane, 0.5);
+            persistLayout(panes, activePane, 0.5);
           }}
         />
 
@@ -1011,7 +1120,8 @@ function CommanderApp() {
             filterOpen={filters.right.open}
             filterText={filters.right.text}
             editingPath={editingPathPane === "right"}
-            onActivate={() => setActivePane("right")}
+            quickSearch={quickSearchDisplayFor("right")}
+            onActivate={() => activatePane("right")}
             onNavigate={(p) => navigatePane("right", p)}
             onBack={() => goBack("right")}
             onForward={() => goForward("right")}
@@ -1020,12 +1130,17 @@ function CommanderApp() {
             onNewTab={() => newTab("right")}
             onCloseTab={(id) => closeTab("right", id)}
             onSort={(f) => toggleSort("right", f)}
-            onCursorChange={(idx) => setCursors((prev) => ({ ...prev, right: idx }))}
+            onCursorChange={(idx) => {
+              setQuickSearch(null);
+              setCursors((prev) => ({ ...prev, right: idx }));
+            }}
             onToggleSelect={(path, idx, range) => toggleSelectRow("right", path, idx, range)}
             onOpenEntry={(entry) => openEntry("right", entry)}
             onFilterToggle={(open) => setFilters((prev) => ({ ...prev, right: { ...prev.right, open } }))}
             onFilterChange={(text) => setFilters((prev) => ({ ...prev, right: { ...prev.right, text } }))}
             onEditingPathChange={(ed) => setEditingPathPane(ed ? "right" : null)}
+            onQuickSearchStep={(step) => quickSearch && applyQuickSearch("right", quickSearch.query, step)}
+            onQuickSearchClose={() => setQuickSearch(null)}
             onDropEntries={(_src, paths, targetDir, copyMode) => void executeTransfer(copyMode ? "copy" : "move", paths, targetDir, "ask")}
             onContextMenu={(e, entry) => {
               e.preventDefault();
