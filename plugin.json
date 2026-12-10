@@ -1,0 +1,11 @@
+{
+  "name": "commander",
+  "title": "Commander",
+  "icon": "icon.svg",
+  "version": "0.1.0",
+  "api": 14,
+  "tagline": "Total Commander-style dual-pane file manager in a workspace tab and standalone window.",
+  "description": "Browse, compare, copy, move, rename, search, preview, edit, and archive files across your machine with classic Total Commander keyboard shortcuts (F3–F8, Tab, Space, Alt+F7, Ctrl+M, Shift+F2) and direct Mirador chat hand-off.",
+  "canvas": { "host": "host.ts", "view": "dist/view.js" },
+  "build": "bun install --frozen-lockfile && bun run build"
+}
