@@ -40,6 +40,15 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await page.locator(".canvas-panel:visible .workspace-tab-toggle", { hasText: "Commander" }).click();
     await expect(pane(page, "left").locator('[data-entry-name="README.md"]')).toBeVisible();
     await expect(pane(page, "right").locator('[data-entry-name="src"]')).toBeVisible();
+
+    // Both panes should stretch to fill the full split width with no dead whitespace
+    const [containerBox, leftBox, rightBox] = await Promise.all([
+      tab(page).locator(".panes-container").boundingBox(),
+      pane(page, "left").boundingBox(),
+      pane(page, "right").boundingBox(),
+    ]);
+    expect(containerBox && leftBox && rightBox).toBeTruthy();
+    expect(leftBox!.width + rightBox!.width).toBeGreaterThan(containerBox!.width - 12);
   });
 
   await test.step("typing in the file list jumps to the matching folder/file (Quick Search)", async () => {

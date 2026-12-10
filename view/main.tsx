@@ -1051,7 +1051,7 @@ function CommanderApp() {
 
       {/* Dual Panes */}
       <div ref={panesContainerRef} className="panes-container">
-        <div style={{ width: `${splitRatio * 100}%`, display: "flex", minWidth: 220 }}>
+        <div style={{ width: `${splitRatio * 100}%`, flexShrink: 0, display: "flex", minWidth: 220, overflow: "hidden" }}>
           <PaneView
             paneId="left"
             active={activePane === "left"}
@@ -1106,7 +1106,7 @@ function CommanderApp() {
           }}
         />
 
-        <div style={{ flex: 1, display: "flex", minWidth: 220 }}>
+        <div style={{ flex: 1, display: "flex", minWidth: 220, overflow: "hidden" }}>
           <PaneView
             paneId="right"
             active={activePane === "right"}

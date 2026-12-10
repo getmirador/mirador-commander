@@ -133,10 +133,12 @@ html, body, #root {
 }
 
 .pane {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  min-width: 220px;
-  min-height: 0;
   background: var(--mirador-bg, #111318);
   border-top: 2px solid transparent;
 }
