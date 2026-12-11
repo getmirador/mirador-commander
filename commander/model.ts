@@ -147,6 +147,7 @@ export interface PreviewData {
   mtimeMs: number;
   text?: string;
   renderedHtml?: string;
+  markdownImages?: Record<string, string>;
   truncated?: boolean;
   language?: string;
   imageDataUrl?: string;

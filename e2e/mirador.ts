@@ -34,7 +34,32 @@ export async function startHostWithCommander() {
   mkdirSync(join(host.projectDir, "src"), { recursive: true });
   mkdirSync(join(host.projectDir, "docs"), { recursive: true });
   mkdirSync(join(host.projectDir, "media"), { recursive: true });
-  writeFileSync(join(host.projectDir, "README.md"), "# Sample Project\n\nWelcome to Commander.\n");
+  writeFileSync(
+    join(host.projectDir, "README.md"),
+    [
+      "---",
+      "title: Sample Project",
+      "owner: Commander",
+      "---",
+      "# Sample Project",
+      "",
+      "Welcome to Commander. See [notes](docs/notes.txt).",
+      "",
+      "> [!TIP]",
+      "> Press Ctrl+Q for Quick View.",
+      "",
+      "## Architecture",
+      "",
+      "```ts",
+      "export const ready = true;",
+      "```",
+      "",
+      "## Usage",
+      "",
+      "- [x] Dual panes",
+      "",
+    ].join("\n"),
+  );
   writeFileSync(join(host.projectDir, "src", "alpha.ts"), "export const answer = 42;\n");
   writeFileSync(join(host.projectDir, "src", "beta.ts"), "export const magicNeedle = 'found-me';\n");
   writeFileSync(join(host.projectDir, "docs", "notes.txt"), "Initial notes.\n");

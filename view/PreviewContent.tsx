@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef } from "react";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import type { PreviewData } from "../commander/model.ts";
 import { formatSize } from "./bridge.ts";
 import { AudioIcon, ExternalLinkIcon, VideoIcon } from "./icons.tsx";
+import { MarkdownViewer } from "./MarkdownViewer.tsx";
 
 /**
  * Renders sanitized HTML inside an isolated Shadow DOM root so document styles apply faithfully
@@ -142,20 +141,26 @@ export interface PreviewContentProps {
   data: PreviewData;
   rendered: boolean;
   wrap?: boolean;
+  showOutline?: boolean;
+  compact?: boolean;
   findQuery?: string;
   findOrdinal?: number;
   onHexOffsetChange?(offset: number): void;
   onOpenExternal?(): void;
+  onOpenRelativePath?(targetPath: string): void;
 }
 
 export function PreviewContent({
   data,
   rendered,
   wrap = false,
+  showOutline = false,
+  compact = false,
   findQuery = "",
   findOrdinal = 0,
   onHexOffsetChange,
   onOpenExternal,
+  onOpenRelativePath,
 }: PreviewContentProps) {
   const lineNumberText = useMemo(() => {
     if (data.text === undefined) return "";
@@ -280,28 +285,14 @@ export function PreviewContent({
 
   if (data.kind === "markdown" && rendered && data.text !== undefined) {
     return (
-      <div className="markdown-preview">
-        <Markdown
-          remarkPlugins={[remarkGfm]}
-          components={{
-            a: ({ href, children }) => (
-              <a
-                href={href}
-                onClick={(e) => {
-                  if (href && /^https?:\/\//i.test(href)) {
-                    e.preventDefault();
-                    window.mirador.openLink(href);
-                  }
-                }}
-              >
-                {children}
-              </a>
-            ),
-          }}
-        >
-          {data.text}
-        </Markdown>
-      </div>
+      <MarkdownViewer
+        text={data.text}
+        filePath={data.path}
+        localImages={data.markdownImages}
+        showOutline={showOutline}
+        compact={compact}
+        onOpenRelativePath={onOpenRelativePath}
+      />
     );
   }
 

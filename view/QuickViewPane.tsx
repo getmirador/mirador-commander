@@ -107,6 +107,7 @@ export function QuickViewPane({ entry, onOpenFull, onOpenExternal, onClose }: Qu
             data={data}
             rendered={rendered}
             wrap
+            compact
             onHexOffsetChange={setHexOffset}
             onOpenExternal={() => onOpenExternal(entry.path)}
           />

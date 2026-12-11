@@ -91,6 +91,22 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     // Going up focuses the exited subfolder ("media") instead of resetting to ".."
     await pane(page, "left").locator('[data-entry-name=".."]').dblclick();
     await expect(pane(page, "left").locator('[data-entry-name="media"]')).toHaveClass(/cursor/);
+
+    // Rich Markdown viewer: frontmatter, outline, callout, code block with Copy, relative link + Back, and split live preview
+    await pane(page, "left").locator('[data-entry-name="README.md"]').dblclick();
+    await expect(dialog(page).locator(".md-frontmatter")).toContainText("Sample Project");
+    await expect(dialog(page).locator(".md-outline")).toContainText("Architecture");
+    await expect(dialog(page).locator(".md-callout-tip")).toContainText("Quick View");
+    await expect(dialog(page).locator(".md-code-block .md-code-copy")).toBeVisible();
+    await dialog(page).locator(".md-article a", { hasText: "notes" }).click();
+    await expect(dialog(page)).toContainText("Initial notes.");
+    await dialog(page).getByRole("button", { name: "Back" }).click();
+    await expect(dialog(page).locator(".md-outline")).toBeVisible();
+    // Switch to Edit + Split preview
+    await dialog(page).getByRole("button", { name: "Edit (F4)" }).click();
+    await dialog(page).getByRole("button", { name: "Split preview" }).click();
+    await expect(dialog(page).locator(".editor-live-preview .md-article")).toContainText("Sample Project");
+    await dialog(page).getByRole("button", { name: "Close" }).click();
   });
 
   await test.step("typing in the file list jumps to the matching folder/file (Quick Search)", async () => {

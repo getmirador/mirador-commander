@@ -106,3 +106,19 @@ export function parentOf(fullPath: string): string | null {
   const slash = trimmed.lastIndexOf("/");
   return slash <= 0 ? "/" : trimmed.slice(0, slash);
 }
+
+/** Resolves a relative POSIX link (e.g. `../docs/guide.md`) against a file path. */
+export function resolveRelativePath(baseFilePath: string, relHref: string): string | null {
+  const clean = relHref.split(/[?#]/)[0]?.trim() ?? "";
+  if (!clean) return null;
+  if (clean.startsWith("/")) return clean;
+  const dir = parentOf(baseFilePath);
+  if (!dir || dir.includes("::")) return null;
+  const segments = dir.split("/").filter(Boolean);
+  for (const part of clean.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") segments.pop();
+    else segments.push(part);
+  }
+  return "/" + segments.join("/");
+}

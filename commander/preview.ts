@@ -236,6 +236,48 @@ export async function buildSafeRenderedHtml(rawHtml: string, baseDir: string | n
   return `${styleBlock}<div class="html-doc-body">${bodyHtml}</div>`;
 }
 
+/** Resolves local relative image references in a Markdown file into `data:` URLs for inline preview. */
+async function collectMarkdownLocalImages(markdown: string, baseDir: string): Promise<Record<string, string>> {
+  const refs = new Set<string>();
+  for (const m of markdown.matchAll(/!\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)/g)) {
+    if (m[1]) refs.add(m[1]);
+  }
+  for (const m of markdown.matchAll(/<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)) {
+    const ref = m[1] ?? m[2] ?? m[3];
+    if (ref) refs.add(ref);
+  }
+  if (refs.size === 0) return {};
+
+  const result: Record<string, string> = {};
+  let remainingBudget = 12 * 1024 * 1024;
+
+  for (const rawRef of refs) {
+    if (!isLocalRelativeRef(rawRef)) continue;
+    const clean = rawRef.split(/[?#]/)[0] ?? "";
+    if (!clean) continue;
+    let decoded = clean;
+    try {
+      decoded = decodeURIComponent(clean);
+    } catch {
+      // Keep raw path.
+    }
+    const resolved = resolve(baseDir, decoded);
+    const ext = extensionOf(basename(resolved), false);
+    const mime = IMAGE_MIMES[ext];
+    if (!mime) continue;
+    try {
+      const st = await stat(resolved);
+      if (!st.isFile() || st.size > remainingBudget) continue;
+      const bytes = await readFile(resolved);
+      remainingBudget -= st.size;
+      result[rawRef] = `data:${mime};base64,${bytes.toString("base64")}`;
+    } catch {
+      // Missing local image; leave unresolved.
+    }
+  }
+  return result;
+}
+
 export async function previewFile(
   rawPath: string,
   mode: "auto" | "text" | "hex" = "auto",
@@ -459,13 +501,17 @@ export async function previewFile(
     };
   }
 
+  const isMarkdown = MARKDOWN_EXTS.has(ext) && mode === "auto";
+  const markdownImages = isMarkdown && !inArchive ? await collectMarkdownLocalImages(text, dirname(fullPath)) : undefined;
+
   return {
     path: inArchive ? rawPath : fullPath,
     name,
-    kind: MARKDOWN_EXTS.has(ext) && mode === "auto" ? "markdown" : "text",
+    kind: isMarkdown ? "markdown" : "text",
     size: totalSize,
     mtimeMs,
     text,
+    ...(markdownImages && Object.keys(markdownImages).length > 0 && { markdownImages }),
     truncated,
     language: LANG_BY_EXT[ext] ?? "text",
     editable: !inArchive && !truncated,

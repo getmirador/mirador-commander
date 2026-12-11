@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PreviewData } from "../commander/model.ts";
 import { failureText, formatSize, sendAction } from "./bridge.ts";
-import { CloseIcon, ExternalLinkIcon } from "./icons.tsx";
+import { ArrowLeftIcon, CloseIcon, ExternalLinkIcon } from "./icons.tsx";
+import { extractMarkdownHeadings, markdownStats, MarkdownViewer, parseFrontmatter } from "./MarkdownViewer.tsx";
 import { Modal } from "./Modal.tsx";
 import { countFindMatches, PreviewContent } from "./PreviewContent.tsx";
 
@@ -15,12 +16,21 @@ interface ViewerEditorModalProps {
 }
 
 export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved, onToast }: ViewerEditorModalProps) {
+  const [currentPath, setCurrentPath] = useState(path);
+  const [pathHistory, setPathHistory] = useState<string[]>([]);
   const [mode, setMode] = useState<"view" | "edit">(initialMode);
   const [viewMode, setViewMode] = useState<"auto" | "text" | "hex">("auto");
   const [hexOffset, setHexOffset] = useState(0);
   const [rendered, setRendered] = useState(true);
+  const [showOutline, setShowOutline] = useState<boolean | null>(null);
+  const [splitEditPreview, setSplitEditPreview] = useState(false);
   const [wrap, setWrap] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
+
+  useEffect(() => {
+    setCurrentPath(path);
+    setPathHistory([]);
+  }, [path]);
 
   const [findOpen, setFindOpen] = useState(false);
   const [findQuery, setFindQuery] = useState("");
@@ -44,7 +54,7 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
     setLoading(true);
     setError(null);
     const reqMode = mode === "edit" ? "text" : viewMode;
-    sendAction<PreviewData>({ kind: "preview", path, mode: reqMode, hexOffset })
+    sendAction<PreviewData>({ kind: "preview", path: currentPath, mode: reqMode, hexOffset })
       .then((res) => {
         if (!active) return;
         setData(res);
@@ -63,7 +73,7 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
     return () => {
       active = false;
     };
-  }, [path, mode, viewMode, hexOffset, reloadNonce]);
+  }, [currentPath, mode, viewMode, hexOffset, reloadNonce]);
 
   useEffect(() => {
     if (mode === "edit" && !loading) {
@@ -162,7 +172,7 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
 
   const openExternal = async (how: "open" | "editor") => {
     try {
-      await sendAction({ kind: "open-external", path, how });
+      await sendAction({ kind: "open-external", path: currentPath, how });
       onToast(how === "open" ? "Opened in OS default app" : "Opened in external editor");
     } catch (err) {
       onToast(failureText(err), true);
@@ -184,10 +194,56 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
     setFindOrdinal((prev) => (prev + delta + findMatchCount) % findMatchCount);
   };
 
+  const isMarkdownFile = data?.kind === "markdown" || data?.language === "markdown";
+  const mdHeadings = useMemo(() => {
+    if (!isMarkdownFile || data?.text === undefined) return [];
+    return extractMarkdownHeadings(parseFrontmatter(data.text).body);
+  }, [isMarkdownFile, data?.text]);
+
+  const mdStats = useMemo(() => {
+    if (!isMarkdownFile || data?.text === undefined) return null;
+    return markdownStats(data.text);
+  }, [isMarkdownFile, data?.text]);
+
+  const effectiveOutline = showOutline ?? mdHeadings.length >= 3;
   const canRenderToggle = mode === "view" && (data?.kind === "markdown" || data?.kind === "html");
+
+  const openLinkedFile = (targetPath: string) => {
+    if (targetPath === currentPath) return;
+    setPathHistory((prev) => [...prev, currentPath]);
+    setCurrentPath(targetPath);
+    setViewMode("auto");
+    setHexOffset(0);
+    setRendered(true);
+    setShowOutline(null);
+  };
+
+  const goBackInViewer = () => {
+    if (pathHistory.length === 0) return;
+    const prev = pathHistory[pathHistory.length - 1]!;
+    setPathHistory((h) => h.slice(0, -1));
+    setCurrentPath(prev);
+    setShowOutline(null);
+  };
 
   const headerActions = (
     <>
+      {pathHistory.length > 0 && mode === "view" && (
+        <button type="button" className="btn btn-sm" title="Back to previous document" onClick={goBackInViewer}>
+          <ArrowLeftIcon />
+          <span>Back</span>
+        </button>
+      )}
+      {mode === "view" && data?.kind === "markdown" && rendered && mdHeadings.length > 0 && (
+        <button
+          type="button"
+          className={`btn btn-sm ${effectiveOutline ? "btn-active" : ""}`}
+          title="Toggle document outline"
+          onClick={() => setShowOutline(!effectiveOutline)}
+        >
+          Outline
+        </button>
+      )}
       {canRenderToggle && (
         <button type="button" className={`btn btn-sm ${rendered ? "btn-active" : ""}`} onClick={() => setRendered(!rendered)}>
           {rendered ? "Source" : "Rendered"}
@@ -227,6 +283,15 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
       )}
       {mode === "edit" && (
         <>
+          {isMarkdownFile && (
+            <button
+              type="button"
+              className={`btn btn-sm ${splitEditPreview ? "btn-active" : ""}`}
+              onClick={() => setSplitEditPreview((prev) => !prev)}
+            >
+              Split preview
+            </button>
+          )}
           <button type="button" className="btn btn-sm btn-primary" disabled={!dirty || saving} onClick={() => void handleSave(false)}>
             {saving ? "Saving…" : "Save (Ctrl+S)"}
           </button>
@@ -259,16 +324,26 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
     </>
   );
 
+  const metaText = data
+    ? [
+        formatSize(data.size),
+        mdStats ? `${mdStats.words.toLocaleString()} words · ${mdStats.minutes} min read` : data.language,
+        data.inArchive ? "inside archive" : null,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : undefined;
+
   return (
     <Modal
       size="wide"
       className="modal-viewer"
       bodyClassName="viewer-body"
-      ariaLabel={mode === "edit" ? `Edit ${path}` : `View ${path}`}
+      ariaLabel={mode === "edit" ? `Edit ${currentPath}` : `View ${currentPath}`}
       badge={mode === "edit" ? "F4 Edit" : "F3 View"}
       title={
         <>
-          {data?.name ?? path}
+          {data?.name ?? currentPath}
           {dirty && (
             <span className="dirty-dot" title="Unsaved changes">
               {" "}•
@@ -276,12 +351,8 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
           )}
         </>
       }
-      titleTooltip={path}
-      meta={
-        data
-          ? `${formatSize(data.size)}${data.language ? ` · ${data.language}` : ""}${data.inArchive ? " · inside archive" : ""}`
-          : undefined
-      }
+      titleTooltip={currentPath}
+      meta={metaText}
       headerActions={headerActions}
       zIndex={zIndex}
       onRequestClose={requestClose}
@@ -394,31 +465,38 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
       {error && <div className="pane-error">{error}</div>}
 
       {!loading && !error && data && mode === "edit" && (
-        <textarea
-          ref={editorRef}
-          className="editor-textarea"
-          spellCheck={false}
-          aria-label="File editor"
-          value={draft}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            setDirty(true);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Tab") {
-              e.preventDefault();
-              const el = e.currentTarget;
-              const start = el.selectionStart;
-              const end = el.selectionEnd;
-              const next = draft.slice(0, start) + "  " + draft.slice(end);
-              setDraft(next);
+        <div className={`editor-layout ${isMarkdownFile && splitEditPreview ? "split" : ""}`}>
+          <textarea
+            ref={editorRef}
+            className="editor-textarea"
+            spellCheck={false}
+            aria-label="File editor"
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
               setDirty(true);
-              requestAnimationFrame(() => {
-                el.selectionStart = el.selectionEnd = start + 2;
-              });
-            }
-          }}
-        />
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Tab") {
+                e.preventDefault();
+                const el = e.currentTarget;
+                const start = el.selectionStart;
+                const end = el.selectionEnd;
+                const next = draft.slice(0, start) + "  " + draft.slice(end);
+                setDraft(next);
+                setDirty(true);
+                requestAnimationFrame(() => {
+                  el.selectionStart = el.selectionEnd = start + 2;
+                });
+              }
+            }}
+          />
+          {isMarkdownFile && splitEditPreview && (
+            <div className="editor-live-preview">
+              <MarkdownViewer text={draft} filePath={data.path} localImages={data.markdownImages} compact />
+            </div>
+          )}
+        </div>
       )}
 
       {!loading && !error && data && mode === "view" && (
@@ -426,10 +504,12 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
           data={data}
           rendered={rendered}
           wrap={wrap}
+          showOutline={effectiveOutline}
           findQuery={findOpen ? findQuery : ""}
           findOrdinal={findOrdinal}
           onHexOffsetChange={setHexOffset}
           onOpenExternal={() => void openExternal("open")}
+          onOpenRelativePath={openLinkedFile}
         />
       )}
     </Modal>

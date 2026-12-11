@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatHexLines, looksBinary, previewFile, saveTextFile } from "../commander/preview.ts";
+import { extractMarkdownHeadings, markdownStats, parseFrontmatter, slugifyHeading } from "../view/MarkdownViewer.tsx";
 
 let root: string;
 
@@ -17,10 +18,25 @@ afterEach(() => {
 describe("preview & edit", () => {
   test("previews text, markdown, html (sanitized + inlined local assets), audio, and binary hex files", async () => {
     const md = join(root, "README.md");
-    writeFileSync(md, "# Hello\n\nWorld");
+    writeFileSync(join(root, "diagram.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    writeFileSync(md, "---\ntitle: Demo\ntags: [a, b]\n---\n# Hello\n\n![Diagram](diagram.png)\n\n## Details\n\nWorld");
     const mdPreview = await previewFile(md);
     expect(mdPreview.kind).toBe("markdown");
     expect(mdPreview.editable).toBe(true);
+    expect(mdPreview.markdownImages?.["diagram.png"]).toStartWith("data:image/png;base64,");
+
+    const parsed = parseFrontmatter(mdPreview.text!);
+    expect(parsed.entries).toEqual([
+      { key: "title", value: "Demo" },
+      { key: "tags", value: "[a, b]" },
+    ]);
+    const headings = extractMarkdownHeadings(parsed.body);
+    expect(headings.map((h) => [h.level, h.id])).toEqual([
+      [1, "hello"],
+      [2, "details"],
+    ]);
+    expect(slugifyHeading("Hello, World!")).toBe("hello-world");
+    expect(markdownStats(mdPreview.text!).words).toBeGreaterThan(0);
 
     // HTML preview sanitizes scripts/handlers, scopes body styles, and inlines local relative audio/css
     const siteDir = join(root, "samples");
