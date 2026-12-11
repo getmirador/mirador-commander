@@ -498,6 +498,7 @@ export function PaneView(props: PaneViewProps) {
               }}
               onDoubleClick={() => onOpenEntry(entry)}
               onContextMenu={(e) => {
+                e.stopPropagation();
                 onCursorChange(rowIndex);
                 onContextMenu(e, entry);
               }}

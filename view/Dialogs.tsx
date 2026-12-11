@@ -631,6 +631,7 @@ const SHORTCUTS: [string, string][] = [
   ["+ / - / *", "Select by pattern / Unselect by pattern / Invert selection"],
   ["Ctrl/Cmd+A", "Select all entries"],
   ["Ctrl/Cmd+Shift+C", "Copy selected path(s) to clipboard"],
+  ["Ctrl/Cmd+Shift+O", "Open selected or current folder as a Mirador workspace"],
   ["F2 or Shift+F6", "Rename item in place"],
   ["F3", "View file (HTML rendered, Markdown, audio, video, image, code, hex)"],
   ["F4 / Shift+F4", "Edit file / Create new file"],

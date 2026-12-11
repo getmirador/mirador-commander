@@ -190,7 +190,7 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
   });
 
   await test.step("searches recursively by content (Alt+F7), stacks Viewer over Search, and feeds results to a virtual listbox tab", async () => {
-    await tab(page).locator(".toolbar").getByRole("button", { name: "Workspace" }).click();
+    await tab(page).locator(".toolbar").getByRole("button", { name: "Workspace", exact: true }).click();
     await tab(page).locator(".toolbar").getByRole("button", { name: "Search" }).click();
     await expect(dialog(page)).toBeVisible();
     await dialog(page).getByPlaceholder("Optional content match").fill("found-me");
@@ -243,12 +243,35 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await expect(page.getByRole("textbox", { name: /Message/ })).toContainText("beta.zip");
   });
 
-  await test.step("standalone Commander window opens and shows dual panes", async () => {
+  await test.step("opens a subfolder as a Mirador workspace from context menu and toolbar", async () => {
+    // Navigate back to workspace root and right-click the `docs` subfolder
+    await tab(page).locator(".toolbar").getByRole("button", { name: "Workspace", exact: true }).click();
+    await expect(pane(page, "right").locator('[data-entry-name="docs"]')).toBeVisible();
+    await pane(page, "right").locator('[data-entry-name="docs"]').click({ button: "right" });
+    await tab(page).getByRole("menu").getByRole("button", { name: /Open as workspace/ }).click();
+
+    // Mirador adds `docs` as a workspace in the sidebar and switches to a conversation in it
+    const sidebar = page.locator(".sidebar");
+    await expect(sidebar.getByText("docs", { exact: true })).toBeVisible();
+    await expect(page.getByRole("textbox", { name: /Message/ })).toBeVisible();
+
+    // Open Commander in the `docs` workspace and open `src` via toolbar Open as workspace button
+    await page.locator(".canvas-panel:visible .workspace-tab-toggle", { hasText: "Commander" }).click();
+    await expect(pane(page, "left")).toBeVisible();
+    await pane(page, "left").locator('[data-entry-name=".."]').dblclick();
+    await expect(pane(page, "left").locator('[data-entry-name="src"]')).toBeVisible();
+    await pane(page, "left").locator('[data-entry-name="src"]').click();
+    await tab(page).locator(".toolbar").getByRole("button", { name: "Open as workspace" }).click();
+    await expect(sidebar.getByText("src", { exact: true })).toBeVisible();
+  });
+
+  await test.step("standalone Commander window opens, shows dual panes, and exposes Open as workspace", async () => {
     const winPage = await page.context().newPage();
     await winPage.goto(`${host.origin}/#/plugin/commander`);
     const winFrame = winPage.frameLocator(".canvas-frame iframe");
     await expect(winFrame.locator('.pane[data-pane="left"]')).toBeVisible();
     await expect(winFrame.locator('.pane[data-pane="right"]')).toBeVisible();
+    await expect(winFrame.locator(".toolbar").getByRole("button", { name: "Open as workspace" })).toBeVisible();
     await winPage.close();
   });
 });

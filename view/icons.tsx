@@ -160,6 +160,14 @@ export const ChatIcon = () => (
   <svg {...S}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" /></svg>
 );
 
+export const OpenWorkspaceIcon = () => (
+  <svg {...S}>
+    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v3" />
+    <path d="M3 7v10a2 2 0 0 0 2 2h7" />
+    <path d="M15 17h6m0 0-3-3m3 3-3 3" />
+  </svg>
+);
+
 export const PlusIcon = () => (
   <svg {...S}><path d="M12 5v14M5 12h14" /></svg>
 );

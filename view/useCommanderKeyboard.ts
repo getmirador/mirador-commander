@@ -52,6 +52,7 @@ export interface KeyboardContext {
   closeActiveTab(paneId: PaneId): void;
   cycleTab(paneId: PaneId, delta: -1 | 1): void;
   copySelectedPaths(): void;
+  openAsWorkspace(): void;
 }
 
 const oppositeOf = (paneId: PaneId): PaneId => (paneId === "left" ? "right" : "left");
@@ -310,6 +311,9 @@ export function useCommanderKeyboard(ctx: KeyboardContext) {
         if (lower === "c" && e.shiftKey) {
           e.preventDefault();
           c.copySelectedPaths();
+        } else if (lower === "o" && e.shiftKey) {
+          e.preventDefault();
+          c.openAsWorkspace();
         } else if (lower === "a") {
           e.preventDefault();
           c.selectAll(activePane);

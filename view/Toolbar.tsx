@@ -1,9 +1,11 @@
 import type { CommanderHostState, PaneTabState } from "../commander/model.ts";
+import { basenameOf } from "./bridge.ts";
 import {
   ChatIcon,
   CompareIcon,
   EyeIcon,
   HomeIcon,
+  OpenWorkspaceIcon,
   QuickViewIcon,
   RefreshIcon,
   RenameIcon,
@@ -16,7 +18,10 @@ interface ToolbarProps {
   hostState: CommanderHostState;
   activeTab: PaneTabState;
   quickView: boolean;
+  canOpenWorkspace: boolean;
+  workspaceTargetPath: string | null;
   onNavigate(path: string): void;
+  onOpenWorkspace(path: string): void;
   onOpenHotlist(): void;
   onSwapPanes(): void;
   onCompare(): void;
@@ -35,7 +40,10 @@ export function Toolbar({
   hostState,
   activeTab,
   quickView,
+  canOpenWorkspace,
+  workspaceTargetPath,
   onNavigate,
+  onOpenWorkspace,
   onOpenHotlist,
   onSwapPanes,
   onCompare,
@@ -194,6 +202,29 @@ export function Toolbar({
       </div>
 
       <div className="spacer" />
+
+      {canOpenWorkspace && (
+        <div className="toolbar-group">
+          <button
+            type="button"
+            className="tool-btn"
+            disabled={!workspaceTargetPath}
+            title={
+              workspaceTargetPath
+                ? `Open "${basenameOf(workspaceTargetPath)}" as Mirador workspace (Ctrl+Shift+O)`
+                : "Open folder as Mirador workspace (Ctrl+Shift+O)"
+            }
+            aria-label="Open as workspace"
+            onClick={() => {
+              if (workspaceTargetPath) onOpenWorkspace(workspaceTargetPath);
+              onReturnFocus();
+            }}
+          >
+            <OpenWorkspaceIcon />
+            <span className="tool-lbl">Open workspace</span>
+          </button>
+        </div>
+      )}
 
       {inWorkspaceTab && (
         <div className="toolbar-group">

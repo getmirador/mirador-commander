@@ -679,6 +679,7 @@ html, body, #root {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 14px;
   width: 100%;
   padding: 5px 8px;
   border: none;
@@ -687,6 +688,7 @@ html, body, #root {
   color: var(--mirador-text, #e8eaef);
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
   text-align: left;
 }

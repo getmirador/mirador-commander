@@ -764,6 +764,37 @@ function CommanderApp() {
       : activeTab.path.split("::")[0]!
     : "/";
 
+  const canOpenWorkspace = typeof window.mirador?.openWorkspace === "function";
+  const activeCursorEntry = cursorEntryOf(activePane);
+  const workspaceTargetPath: string | null = (() => {
+    if (activeCursorEntry && activeCursorEntry.isDir && !activeCursorEntry.path.includes("::")) {
+      return activeCursorEntry.path;
+    }
+    if (activeTab && !activeTab.virtualSearch && !activeTab.path.includes("::")) {
+      return activeTab.path;
+    }
+    return null;
+  })();
+
+  const openAsWorkspace = (folderPath: string | null) => {
+    const open = window.mirador?.openWorkspace;
+    if (typeof open !== "function") {
+      showToast("Opening workspaces requires a newer Mirador host.", true);
+      return;
+    }
+    if (!folderPath) {
+      showToast("Navigate to a folder to open it as a workspace.");
+      return;
+    }
+    void open(folderPath)
+      .then(() => {
+        if (hostState?.place === "window") {
+          showToast(`Opened "${basenameOf(folderPath)}" as workspace`);
+        }
+      })
+      .catch((err) => showToast(failureText(err), true));
+  };
+
   useCommanderKeyboard({
     disabled: Boolean(dialog || viewerOverlay || editingPathPane || contextMenu),
     panes,
@@ -830,6 +861,7 @@ function CommanderApp() {
     },
     cycleTab,
     copySelectedPaths: () => void copyPathsToClipboard(targetPathsOf(activePane)),
+    openAsWorkspace: () => openAsWorkspace(workspaceTargetPath),
   });
 
   if (!hostState || !panes || !leftTab || !rightTab || !activeTab) {
@@ -917,7 +949,10 @@ function CommanderApp() {
         hostState={hostState}
         activeTab={activeTab}
         quickView={quickView}
+        canOpenWorkspace={canOpenWorkspace}
+        workspaceTargetPath={workspaceTargetPath}
         onNavigate={(p) => navigatePane(activePane, p)}
+        onOpenWorkspace={(p) => openAsWorkspace(p)}
         onOpenHotlist={() => setDialog({ kind: "hotlist" })}
         onSwapPanes={swapPanes}
         onCompare={() => void triggerCompare()}
@@ -977,11 +1012,13 @@ function CommanderApp() {
           menu={contextMenu}
           activeTab={activeTab}
           inWorkspaceTab={inWorkspaceTab}
+          canOpenWorkspace={canOpenWorkspace}
           targetPaths={contextMenuTargets}
           onClose={() => setContextMenu(null)}
           onView={(path) => setViewerOverlay({ path, mode: "view" })}
           onEdit={(path) => setViewerOverlay({ path, mode: "edit" })}
           onOpenExternal={(path, how) => openExternal(path, how)}
+          onOpenWorkspace={(path) => openAsWorkspace(path)}
           onUnpack={(archivePath) => triggerUnpack(archivePath)}
           onCopy={(paths) => triggerCopyOrMove("copy", paths)}
           onMove={(paths) => triggerCopyOrMove("move", paths)}

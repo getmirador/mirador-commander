@@ -94,6 +94,7 @@ export interface PluginViewBridge<State = unknown> {
   prompt(text: string): Promise<void>;
   startConversation(text: string): Promise<void>;
   addToComposer(text: string): Promise<void>;
+  openWorkspace?(path: string): Promise<void>;
   openLink(url: string): void;
   setFullscreen?(on: boolean): void;
 }

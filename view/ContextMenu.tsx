@@ -12,12 +12,14 @@ interface ContextMenuProps {
   menu: ContextMenuState;
   activeTab: PaneTabState;
   inWorkspaceTab: boolean;
+  canOpenWorkspace: boolean;
   /** Paths that batch actions (Copy/Move/Delete/Pack/Multi-Rename/Chat) will operate on. */
   targetPaths: string[];
   onClose(): void;
   onView(path: string): void;
   onEdit(path: string): void;
   onOpenExternal(path: string, how: "open" | "reveal"): void;
+  onOpenWorkspace(path: string): void;
   onUnpack(archivePath: string): void;
   onCopy(paths: string[]): void;
   onMove(paths: string[]): void;
@@ -38,11 +40,13 @@ export function ContextMenu({
   menu,
   activeTab,
   inWorkspaceTab,
+  canOpenWorkspace,
   targetPaths,
   onClose,
   onView,
   onEdit,
   onOpenExternal,
+  onOpenWorkspace,
   onUnpack,
   onCopy,
   onMove,
@@ -101,6 +105,15 @@ export function ContextMenu({
       style={{ left: pos.left, top: pos.top }}
       onClick={onClose}
     >
+      {entry && entry.isDir && !inArchive && canOpenWorkspace && (
+        <>
+          <button type="button" className="context-item" onClick={() => onOpenWorkspace(entry.path)}>
+            <span>Open as workspace</span>
+            <span className="context-kbd">Ctrl+Shift+O</span>
+          </button>
+          <div className="context-sep" />
+        </>
+      )}
       {entry && !entry.isDir && (
         <>
           <button type="button" className="context-item" onClick={() => onView(entry.path)}>
@@ -198,6 +211,15 @@ export function ContextMenu({
             <span>Mirror folder to other pane</span>
             <span className="context-kbd">Alt+=</span>
           </button>
+          {canOpenWorkspace && (
+            <>
+              <div className="context-sep" />
+              <button type="button" className="context-item" onClick={() => onOpenWorkspace(activeTab.path)}>
+                <span>Open folder as workspace</span>
+                <span className="context-kbd">Ctrl+Shift+O</span>
+              </button>
+            </>
+          )}
         </>
       )}
     </div>
