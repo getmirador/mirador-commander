@@ -111,7 +111,7 @@ html, body, #root {
 
 .workspace-select {
   height: 26px;
-  max-width: 170px;
+  max-width: 132px;
   padding: 0 6px;
   border: 1px solid var(--mirador-border, #282d39);
   border-radius: 5px;
@@ -1583,13 +1583,19 @@ html, body, #root {
   color: var(--mirador-danger, #ef4444);
 }
 
-@media (max-width: 920px) {
+@media (max-width: 1280px) {
   .tool-lbl {
     display: none;
+  }
+  .tool-btn {
+    padding: 0 6px;
   }
 }
 
 @media (max-width: 760px) {
+  .workspace-select {
+    max-width: 96px;
+  }
   .pane-columns, .entry-row {
     grid-template-columns: minmax(90px, 1fr) 44px 68px;
   }

@@ -145,6 +145,13 @@ export const FullscreenIcon = () => (
   </svg>
 );
 
+export const RenameIcon = () => (
+  <svg {...S}>
+    <path d="M12 20h9" />
+    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+  </svg>
+);
+
 export const FilterIcon = () => (
   <svg {...S}><polygon points="22 3 2 3 10 12.5 10 19 14 21 14 12.5 22 3" /></svg>
 );

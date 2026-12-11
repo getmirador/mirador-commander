@@ -50,8 +50,15 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     ]);
     expect(containerBox && leftBox && rightBox && toolbarBox).toBeTruthy();
     expect(leftBox!.width + rightBox!.width).toBeGreaterThan(containerBox!.width - 12);
-    // Toolbar stays on a single clean row (no orphan wrapped `?` button)
+    // Toolbar stays on a single clean row with all right-side actions visible (no clipping or wrapping)
     expect(toolbarBox!.height).toBeLessThan(44);
+    const [askBtnBox, helpBtnBox] = await Promise.all([
+      tab(page).locator(".toolbar").getByRole("button", { name: "Ask agent" }).boundingBox(),
+      tab(page).locator(".toolbar").getByRole("button", { name: "Shortcuts" }).boundingBox(),
+    ]);
+    expect(askBtnBox && helpBtnBox).toBeTruthy();
+    expect(askBtnBox!.x + askBtnBox!.width).toBeLessThanOrEqual(toolbarBox!.x + toolbarBox!.width + 1);
+    expect(helpBtnBox!.x + helpBtnBox!.width).toBeLessThanOrEqual(toolbarBox!.x + toolbarBox!.width + 1);
   });
 
   await test.step("renders HTML preview with inlined audio, plays MP3 inline, and supports Quick View (Ctrl+Q)", async () => {

@@ -86,7 +86,6 @@ function CommanderApp() {
   const [activePane, setActivePane] = useState<PaneId>("left");
   const [splitRatio, setSplitRatio] = useState(0.5);
   const [quickView, setQuickView] = useState(false);
-  const [fullscreen, setFullscreen] = useState(false);
 
   const lastRevisionRef = useRef<number>(0);
   const lastFsSeqRef = useRef<number>(0);
@@ -918,7 +917,6 @@ function CommanderApp() {
         hostState={hostState}
         activeTab={activeTab}
         quickView={quickView}
-        fullscreen={fullscreen}
         onNavigate={(p) => navigatePane(activePane, p)}
         onOpenHotlist={() => setDialog({ kind: "hotlist" })}
         onSwapPanes={swapPanes}
@@ -930,11 +928,6 @@ function CommanderApp() {
         onRefresh={refreshBoth}
         onAddToComposer={() => void addSelectedToComposer()}
         onAskAgent={() => openAskAgent()}
-        onToggleFullscreen={() => {
-          const next = !fullscreen;
-          setFullscreen(next);
-          window.mirador.setFullscreen?.(next);
-        }}
         onOpenHelp={() => setDialog({ kind: "help" })}
         onReturnFocus={focusShell}
       />

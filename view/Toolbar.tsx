@@ -3,10 +3,10 @@ import {
   ChatIcon,
   CompareIcon,
   EyeIcon,
-  FullscreenIcon,
   HomeIcon,
   QuickViewIcon,
   RefreshIcon,
+  RenameIcon,
   SearchIcon,
   StarIcon,
   SwapIcon,
@@ -16,7 +16,6 @@ interface ToolbarProps {
   hostState: CommanderHostState;
   activeTab: PaneTabState;
   quickView: boolean;
-  fullscreen: boolean;
   onNavigate(path: string): void;
   onOpenHotlist(): void;
   onSwapPanes(): void;
@@ -28,7 +27,6 @@ interface ToolbarProps {
   onRefresh(): void;
   onAddToComposer(): void;
   onAskAgent(): void;
-  onToggleFullscreen(): void;
   onOpenHelp(): void;
   onReturnFocus(): void;
 }
@@ -37,7 +35,6 @@ export function Toolbar({
   hostState,
   activeTab,
   quickView,
-  fullscreen,
   onNavigate,
   onOpenHotlist,
   onSwapPanes,
@@ -49,12 +46,10 @@ export function Toolbar({
   onRefresh,
   onAddToComposer,
   onAskAgent,
-  onToggleFullscreen,
   onOpenHelp,
   onReturnFocus,
 }: ToolbarProps) {
   const inWorkspaceTab = hostState.place === "tab";
-  const canFullscreen = inWorkspaceTab && typeof window.mirador.setFullscreen === "function";
 
   return (
     <header className="toolbar">
@@ -63,6 +58,7 @@ export function Toolbar({
           type="button"
           className="tool-btn"
           title={`Go to Home (${hostState.homeDir})`}
+          aria-label="Home"
           onClick={() => {
             onNavigate(hostState.homeDir);
             onReturnFocus();
@@ -119,7 +115,7 @@ export function Toolbar({
       <div className="toolbar-sep" />
 
       <div className="toolbar-group">
-        <button type="button" className="tool-btn" title="Directory Hotlist (Ctrl+D)" onClick={onOpenHotlist}>
+        <button type="button" className="tool-btn" title="Directory Hotlist (Ctrl+D)" aria-label="Hotlist" onClick={onOpenHotlist}>
           <StarIcon />
           <span className="tool-lbl">Hotlist</span>
         </button>
@@ -127,6 +123,7 @@ export function Toolbar({
           type="button"
           className="tool-btn"
           title="Swap panes (Ctrl+U)"
+          aria-label="Swap"
           onClick={() => {
             onSwapPanes();
             onReturnFocus();
@@ -139,6 +136,7 @@ export function Toolbar({
           type="button"
           className="tool-btn"
           title="Compare directories (Shift+F2)"
+          aria-label="Compare"
           onClick={() => {
             onCompare();
             onReturnFocus();
@@ -151,13 +149,15 @@ export function Toolbar({
           <SearchIcon />
           <span className="tool-lbl">Search</span>
         </button>
-        <button type="button" className="tool-btn" title="Multi-Rename Tool (Ctrl+M)" onClick={onMultiRename}>
-          <span>Multi-Rename</span>
+        <button type="button" className="tool-btn" title="Multi-Rename Tool (Ctrl+M)" aria-label="Multi-Rename" onClick={onMultiRename}>
+          <RenameIcon />
+          <span className="tool-lbl">Multi-Rename</span>
         </button>
         <button
           type="button"
           className={`tool-btn ${quickView ? "toggled" : ""}`}
           title="Quick View preview in opposite pane (Ctrl+Q)"
+          aria-label="Quick View"
           onClick={() => {
             onToggleQuickView();
             onReturnFocus();
@@ -170,6 +170,7 @@ export function Toolbar({
           type="button"
           className={`tool-btn ${activeTab.showHidden ? "toggled" : ""}`}
           title="Toggle hidden files (Ctrl+H)"
+          aria-label="Hidden"
           onClick={() => {
             onToggleHidden();
             onReturnFocus();
@@ -215,20 +216,6 @@ export function Toolbar({
       )}
 
       <div className="toolbar-group">
-        {canFullscreen && (
-          <button
-            type="button"
-            className={`tool-btn ${fullscreen ? "toggled" : ""}`}
-            title={fullscreen ? "Exit fullscreen" : "Expand Commander fullscreen"}
-            aria-label={fullscreen ? "Exit fullscreen" : "Expand fullscreen"}
-            onClick={() => {
-              onToggleFullscreen();
-              onReturnFocus();
-            }}
-          >
-            <FullscreenIcon />
-          </button>
-        )}
         <button type="button" className="tool-btn" title="Keyboard shortcuts (F1 or ?)" aria-label="Shortcuts" onClick={onOpenHelp}>
           <span>?</span>
         </button>
