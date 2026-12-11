@@ -2,20 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ArchiveFormat, Bookmark, ConflictItem, ConflictPolicy, EntryProperties } from "../commander/model.ts";
 import { basenameOf, failureText, formatDate, formatSize, sendAction } from "./bridge.ts";
 import { CloseIcon } from "./icons.tsx";
-
-function useEscape(onClose: () => void) {
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onClose]);
-}
+import { Modal } from "./Modal.tsx";
 
 export function TextPromptDialog({
   badge,
@@ -35,12 +22,12 @@ export function TextPromptDialog({
   confirmLabel: string;
   hint?: string;
   selectStem?: boolean;
-  onConfirm(value: string): void;
+  onConfirm(value: string): void | Promise<void>;
   onClose(): void;
 }) {
   const [value, setValue] = useState(initialValue);
+  const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  useEscape(onClose);
 
   useEffect(() => {
     const el = inputRef.current;
@@ -55,56 +42,57 @@ export function TextPromptDialog({
     }
   }, []);
 
-  const submit = () => {
+  const submit = async () => {
     const trimmed = value.trim();
-    if (!trimmed) return;
-    onConfirm(trimmed);
+    if (!trimmed || busy) return;
+    setBusy(true);
+    try {
+      await onConfirm(trimmed);
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal-sm" role="dialog" aria-label={title}>
-        <div className="modal-header">
-          <div className="modal-title-group">
-            {badge && <span className="modal-badge">{badge}</span>}
-            <h2 className="modal-title">{title}</h2>
-          </div>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        </div>
-        <div className="modal-body">
-          <label className="field">
-            <span>{label}</span>
-            <input
-              ref={inputRef}
-              type="text"
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  submit();
-                } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  onClose();
-                }
-              }}
-            />
-          </label>
-          {hint && <p className="field-hint">{hint}</p>}
-        </div>
-        <div className="modal-footer">
-          <button type="button" className="btn" onClick={onClose}>
+    <Modal
+      size="sm"
+      ariaLabel={title}
+      badge={badge}
+      title={title}
+      onRequestClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" disabled={!value.trim()} onClick={submit}>
-            {confirmLabel}
+          <button type="button" className="btn btn-primary" disabled={!value.trim() || busy} onClick={() => void submit()}>
+            {busy ? "Working…" : confirmLabel}
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <label className="field">
+        <span>{label}</span>
+        <input
+          ref={inputRef}
+          type="text"
+          value={value}
+          disabled={busy}
+          onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void submit();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              onClose();
+            }
+          }}
+        />
+      </label>
+      {hint && <p className="field-hint">{hint}</p>}
+    </Modal>
   );
 }
 
@@ -116,68 +104,77 @@ export function ConflictDialog({
 }: {
   operation: "copy" | "move";
   conflicts: ConflictItem[];
-  onResolve(policy: Exclude<ConflictPolicy, "ask">): void;
+  onResolve(policy: Exclude<ConflictPolicy, "ask">): void | Promise<void>;
   onClose(): void;
 }) {
-  useEscape(onClose);
+  const [busy, setBusy] = useState(false);
   const first = conflicts[0]!;
+
+  const resolveWith = async (policy: Exclude<ConflictPolicy, "ask">) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onResolve(policy);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal-md" role="dialog" aria-label="File already exists">
-        <div className="modal-header">
-          <div className="modal-title-group">
-            <span className="modal-badge">Conflict</span>
-            <h2 className="modal-title">
-              {conflicts.length === 1 ? "Target already exists" : `${conflicts.length} items already exist`}
-            </h2>
-          </div>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        </div>
-        <div className="modal-body">
-          <p className="dialog-lead">
-            While {operation === "copy" ? "copying" : "moving"} to <code className="mono">{first.target}</code>:
-          </p>
-          <div className="conflict-compare">
-            <div className="conflict-card">
-              <div className="conflict-label">Source</div>
-              <div className="mono">{basenameOf(first.source)}</div>
-              <div className="conflict-meta">
-                {first.isDir ? "Folder" : formatSize(first.sourceSize)} · {formatDate(first.sourceMtimeMs)}
-              </div>
-            </div>
-            <div className="conflict-card">
-              <div className="conflict-label">Existing target</div>
-              <div className="mono">{basenameOf(first.target)}</div>
-              <div className="conflict-meta">
-                {first.isDir ? "Folder" : formatSize(first.targetSize)} · {formatDate(first.targetMtimeMs)}
-              </div>
-            </div>
-          </div>
-          {conflicts.length > 1 && (
-            <p className="field-hint">
-              And {conflicts.length - 1} more conflicting item{conflicts.length - 1 === 1 ? "" : "s"}.
-            </p>
-          )}
-        </div>
-        <div className="modal-footer">
-          <button type="button" className="btn" onClick={onClose}>
+    <Modal
+      size="md"
+      ariaLabel="File already exists"
+      badge="Conflict"
+      title={conflicts.length === 1 ? "Target already exists" : `${conflicts.length} items already exist`}
+      onRequestClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>
             Cancel
           </button>
           <div className="spacer" />
-          <button type="button" className="btn" onClick={() => onResolve("skip")}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void resolveWith("skip")}>
             Skip{conflicts.length > 1 ? " all" : ""}
           </button>
-          <button type="button" className="btn" onClick={() => onResolve("rename")}>
+          <button type="button" className="btn" disabled={busy} onClick={() => void resolveWith("rename")}>
             Auto-rename
           </button>
-          <button type="button" className="btn btn-danger" onClick={() => onResolve("overwrite")}>
+          <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void resolveWith("overwrite")}>
             Overwrite{conflicts.length > 1 ? " all" : ""}
           </button>
+        </>
+      }
+    >
+      <p className="dialog-lead">
+        While {operation === "copy" ? "copying" : "moving"} to <code className="mono">{first.target}</code>:
+      </p>
+      <div className="conflict-compare">
+        <div className="conflict-card">
+          <div className="conflict-label">Source</div>
+          <div className="mono">{basenameOf(first.source)}</div>
+          <div className="conflict-meta">
+            {first.isDir ? "Folder" : formatSize(first.sourceSize)} · {formatDate(first.sourceMtimeMs)}
+          </div>
+        </div>
+        <div className="conflict-card">
+          <div className="conflict-label">Existing target</div>
+          <div className="mono">{basenameOf(first.target)}</div>
+          <div className="conflict-meta">
+            {first.isDir ? "Folder" : formatSize(first.targetSize)} · {formatDate(first.targetMtimeMs)}
+          </div>
         </div>
       </div>
-    </div>
+      {conflicts.length > 1 && (
+        <ul className="path-preview-list" style={{ marginTop: 10 }}>
+          {conflicts.slice(1, 6).map((c) => (
+            <li key={c.target} className="mono">
+              {basenameOf(c.target)}
+            </li>
+          ))}
+          {conflicts.length > 6 && <li>…and {conflicts.length - 6} more</li>}
+        </ul>
+      )}
+    </Modal>
   );
 }
 
@@ -189,61 +186,67 @@ export function DeleteConfirmDialog({
 }: {
   paths: string[];
   permanent: boolean;
-  onConfirm(permanent: boolean): void;
+  onConfirm(permanent: boolean): void | Promise<void>;
   onClose(): void;
 }) {
   const [permanently, setPermanently] = useState(permanent);
-  const btnRef = useRef<HTMLButtonElement>(null);
-  useEscape(onClose);
+  const [busy, setBusy] = useState(false);
+  const confirmBtnRef = useRef<HTMLButtonElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    btnRef.current?.focus();
-  }, []);
+    // Focus Cancel on irreversible permanent deletes so stray Enter keypresses can't destroy files.
+    if (permanent) cancelBtnRef.current?.focus();
+    else confirmBtnRef.current?.focus();
+  }, [permanent]);
+
+  const runConfirm = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onConfirm(permanently);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal-sm" role="dialog" aria-label={permanently ? "Delete permanently" : "Move to Trash"}>
-        <div className="modal-header">
-          <div className="modal-title-group">
-            <span className={`modal-badge ${permanently ? "danger" : ""}`}>{permanently ? "Shift+F8" : "F8"}</span>
-            <h2 className="modal-title">{permanently ? "Delete permanently" : "Move to Trash"}</h2>
-          </div>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        </div>
-        <div className="modal-body">
-          <p className="dialog-lead">
-            {permanently ? "Permanently delete" : "Move to Trash"}{" "}
-            <strong>
-              {paths.length === 1 ? basenameOf(paths[0]!) : `${paths.length} items`}
-            </strong>
-            ?
-          </p>
-          {paths.length <= 5 && (
-            <ul className="path-preview-list">
-              {paths.map((p) => (
-                <li key={p} className="mono">
-                  {basenameOf(p)}
-                </li>
-              ))}
-            </ul>
-          )}
-          <label className="check" style={{ marginTop: 10 }}>
-            <input type="checkbox" checked={permanently} onChange={(e) => setPermanently(e.target.checked)} />
-            Delete permanently (skip Trash — cannot undo)
-          </label>
-        </div>
-        <div className="modal-footer">
-          <button type="button" className="btn" onClick={onClose}>
+    <Modal
+      size="sm"
+      ariaLabel={permanently ? "Delete permanently" : "Move to Trash"}
+      badge={permanently ? "Shift+F8" : "F8"}
+      badgeDanger={permanently}
+      title={permanently ? "Delete permanently" : "Move to Trash"}
+      onRequestClose={onClose}
+      footer={
+        <>
+          <button ref={cancelBtnRef} type="button" className="btn" disabled={busy} onClick={onClose}>
             Cancel
           </button>
-          <button ref={btnRef} type="button" className="btn btn-danger" onClick={() => onConfirm(permanently)}>
-            {permanently ? "Delete permanently" : "Move to Trash"}
+          <button ref={confirmBtnRef} type="button" className="btn btn-danger" disabled={busy} onClick={() => void runConfirm()}>
+            {busy ? "Deleting…" : permanently ? "Delete permanently" : "Move to Trash"}
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <p className="dialog-lead">
+        {permanently ? "Permanently delete" : "Move to Trash"}{" "}
+        <strong>{paths.length === 1 ? basenameOf(paths[0]!) : `${paths.length} items`}</strong>?
+      </p>
+      {paths.length <= 5 && (
+        <ul className="path-preview-list">
+          {paths.map((p) => (
+            <li key={p} className="mono">
+              {basenameOf(p)}
+            </li>
+          ))}
+        </ul>
+      )}
+      <label className="check" style={{ marginTop: 10 }}>
+        <input type="checkbox" checked={permanently} disabled={busy} onChange={(e) => setPermanently(e.target.checked)} />
+        Delete permanently (skip Trash — cannot undo)
+      </label>
+    </Modal>
   );
 }
 
@@ -255,14 +258,14 @@ export function PackDialog({
 }: {
   sources: string[];
   destDir: string;
-  onConfirm(destArchivePath: string, format: ArchiveFormat): void;
+  onConfirm(destArchivePath: string, format: ArchiveFormat): void | Promise<void>;
   onClose(): void;
 }) {
   const defaultBase = sources.length === 1 ? basenameOf(sources[0]!).replace(/\.[^.]+$/, "") : "archive";
   const [format, setFormat] = useState<ArchiveFormat>("zip");
   const [archiveName, setArchiveName] = useState(`${defaultBase}.zip`);
+  const [busy, setBusy] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  useEscape(onClose);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -279,53 +282,62 @@ export function PackDialog({
 
   const fullPath = archiveName.startsWith("/") ? archiveName : `${destDir.replace(/\/+$/, "")}/${archiveName}`;
 
+  const submit = async () => {
+    if (!archiveName.trim() || busy) return;
+    setBusy(true);
+    try {
+      await onConfirm(fullPath, format);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal-sm" role="dialog" aria-label="Pack files">
-        <div className="modal-header">
-          <div className="modal-title-group">
-            <span className="modal-badge">Alt+F5</span>
-            <h2 className="modal-title">Pack {sources.length} item{sources.length === 1 ? "" : "s"}</h2>
-          </div>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        </div>
-        <div className="modal-body">
-          <label className="field">
-            <span>Archive name (in {destDir})</span>
-            <input
-              ref={inputRef}
-              type="text"
-              value={archiveName}
-              onChange={(e) => setArchiveName(e.target.value)}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === "Enter" && archiveName.trim()) onConfirm(fullPath, format);
-              }}
-            />
-          </label>
-          <div className="radio-row">
-            <label className="check">
-              <input type="radio" name="pack-format" checked={format === "zip"} onChange={() => changeFormat("zip")} />
-              .zip
-            </label>
-            <label className="check">
-              <input type="radio" name="pack-format" checked={format === "tar.gz"} onChange={() => changeFormat("tar.gz")} />
-              .tar.gz
-            </label>
-          </div>
-        </div>
-        <div className="modal-footer">
-          <button type="button" className="btn" onClick={onClose}>
+    <Modal
+      size="sm"
+      ariaLabel="Pack files"
+      badge="Alt+F5"
+      title={`Pack ${sources.length} item${sources.length === 1 ? "" : "s"}`}
+      onRequestClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" disabled={!archiveName.trim()} onClick={() => onConfirm(fullPath, format)}>
-            Pack
+          <button type="button" className="btn btn-primary" disabled={!archiveName.trim() || busy} onClick={() => void submit()}>
+            {busy ? "Packing…" : "Pack"}
           </button>
-        </div>
+        </>
+      }
+    >
+      <label className="field">
+        <span>Archive name (in {destDir})</span>
+        <input
+          ref={inputRef}
+          type="text"
+          value={archiveName}
+          disabled={busy}
+          onChange={(e) => setArchiveName(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter" && archiveName.trim()) {
+              e.preventDefault();
+              void submit();
+            }
+          }}
+        />
+      </label>
+      <div className="radio-row">
+        <label className="check">
+          <input type="radio" name="pack-format" checked={format === "zip"} disabled={busy} onChange={() => changeFormat("zip")} />
+          .zip
+        </label>
+        <label className="check">
+          <input type="radio" name="pack-format" checked={format === "tar.gz"} disabled={busy} onChange={() => changeFormat("tar.gz")} />
+          .tar.gz
+        </label>
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -345,66 +357,52 @@ export function HotlistDialog({
   onClose(): void;
 }) {
   const [name, setName] = useState(basenameOf(currentPath));
-  useEscape(onClose);
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal-md" role="dialog" aria-label="Directory Hotlist">
-        <div className="modal-header">
-          <div className="modal-title-group">
-            <span className="modal-badge">Ctrl+D</span>
-            <h2 className="modal-title">Directory Hotlist</h2>
-          </div>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        </div>
-        <div className="modal-body">
-          <div className="hotlist-add">
-            <input
-              type="text"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Bookmark label"
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if (e.key === "Enter" && !currentPath.startsWith("search://")) onAdd(name, currentPath);
-              }}
-            />
+    <Modal size="md" ariaLabel="Directory Hotlist" badge="Ctrl+D" title="Directory Hotlist" onRequestClose={onClose}>
+      <div className="hotlist-add">
+        <input
+          type="text"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Bookmark label"
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter" && !currentPath.startsWith("search://")) onAdd(name, currentPath);
+          }}
+        />
+        <button
+          type="button"
+          className="btn btn-primary"
+          disabled={currentPath.startsWith("search://")}
+          onClick={() => onAdd(name, currentPath)}
+        >
+          Add current folder
+        </button>
+      </div>
+
+      <div className="hotlist-list">
+        {bookmarks.length === 0 && <div className="pane-empty">No bookmarks yet. Add the current folder above.</div>}
+        {bookmarks.map((bm) => (
+          <div key={bm.id} className="hotlist-row">
             <button
               type="button"
-              className="btn btn-primary"
-              disabled={currentPath.startsWith("search://")}
-              onClick={() => onAdd(name, currentPath)}
+              className="hotlist-jump"
+              onClick={() => {
+                onJump(bm.path);
+                onClose();
+              }}
             >
-              Add current folder
+              <span className="hotlist-name">{bm.name}</span>
+              <span className="hotlist-path mono">{bm.path}</span>
+            </button>
+            <button type="button" className="icon-btn" aria-label={`Remove ${bm.name}`} onClick={() => onRemove(bm.id)}>
+              <CloseIcon />
             </button>
           </div>
-
-          <div className="hotlist-list">
-            {bookmarks.length === 0 && <div className="pane-empty">No bookmarks yet. Add the current folder above.</div>}
-            {bookmarks.map((bm) => (
-              <div key={bm.id} className="hotlist-row">
-                <button
-                  type="button"
-                  className="hotlist-jump"
-                  onClick={() => {
-                    onJump(bm.path);
-                    onClose();
-                  }}
-                >
-                  <span className="hotlist-name">{bm.name}</span>
-                  <span className="hotlist-path mono">{bm.path}</span>
-                </button>
-                <button type="button" className="icon-btn" aria-label={`Remove ${bm.name}`} onClick={() => onRemove(bm.id)}>
-                  <CloseIcon />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
+        ))}
       </div>
-    </div>
+    </Modal>
   );
 }
 
@@ -423,7 +421,6 @@ export function PropertiesDialog({
   const [octal, setOctal] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  useEscape(onClose);
 
   useEffect(() => {
     let active = true;
@@ -460,57 +457,14 @@ export function PropertiesDialog({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal-md" role="dialog" aria-label="Properties">
-        <div className="modal-header">
-          <div className="modal-title-group">
-            <span className="modal-badge">Alt+Enter</span>
-            <h2 className="modal-title">{props?.name ?? basenameOf(path)}</h2>
-          </div>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        </div>
-        <div className="modal-body">
-          {loading && <div className="pane-empty">Calculating…</div>}
-          {error && <div className="pane-error">{error}</div>}
-          {props && (
-            <dl className="props-grid">
-              <dt>Path</dt>
-              <dd className="mono">{props.path}</dd>
-              <dt>Type</dt>
-              <dd>{props.isSymlink ? `Symlink → ${props.symlinkTarget ?? "?"}` : props.isDir ? "Folder" : "File"}</dd>
-              <dt>Size</dt>
-              <dd>
-                {formatSize(props.size)} ({props.size.toLocaleString()} bytes)
-                {props.isDir && props.dirFileCount !== undefined && (
-                  <> · {props.dirFileCount} files, {props.dirFolderCount} subfolders</>
-                )}
-              </dd>
-              <dt>Modified</dt>
-              <dd>{formatDate(props.mtimeMs)}</dd>
-              <dt>Permissions</dt>
-              <dd className="chmod-row">
-                <code className="mono">{props.modeString}</code>
-                <input
-                  type="text"
-                  className="octal-input mono"
-                  value={octal}
-                  maxLength={3}
-                  onChange={(e) => setOctal(e.target.value)}
-                  onKeyDown={(e) => {
-                    e.stopPropagation();
-                    if (e.key === "Enter") void applyChmod();
-                  }}
-                />
-                <button type="button" className="btn btn-xs" onClick={() => void applyChmod()}>
-                  Apply chmod
-                </button>
-              </dd>
-            </dl>
-          )}
-        </div>
-        <div className="modal-footer">
+    <Modal
+      size="md"
+      ariaLabel="Properties"
+      badge="Alt+Enter"
+      title={props?.name ?? basenameOf(path)}
+      onRequestClose={onClose}
+      footer={
+        <>
           <button
             type="button"
             className="btn"
@@ -523,7 +477,9 @@ export function PropertiesDialog({
           <button
             type="button"
             className="btn"
-            onClick={() => void sendAction({ kind: "open-external", path, how: "reveal" }).catch((err) => onToast(failureText(err), true))}
+            onClick={() =>
+              void sendAction({ kind: "open-external", path, how: "reveal" }).catch((err) => onToast(failureText(err), true))
+            }
           >
             Reveal in OS
           </button>
@@ -531,9 +487,49 @@ export function PropertiesDialog({
           <button type="button" className="btn btn-primary" onClick={onClose}>
             Close
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      {loading && <div className="pane-empty">Calculating…</div>}
+      {error && <div className="pane-error">{error}</div>}
+      {props && (
+        <dl className="props-grid">
+          <dt>Path</dt>
+          <dd className="mono">{props.path}</dd>
+          <dt>Type</dt>
+          <dd>{props.isSymlink ? `Symlink → ${props.symlinkTarget ?? "?"}` : props.isDir ? "Folder" : "File"}</dd>
+          <dt>Size</dt>
+          <dd>
+            {formatSize(props.size)} ({props.size.toLocaleString()} bytes)
+            {props.isDir && props.dirFileCount !== undefined && (
+              <>
+                {" "}· {props.dirFileCount} files, {props.dirFolderCount} subfolders
+              </>
+            )}
+          </dd>
+          <dt>Modified</dt>
+          <dd>{formatDate(props.mtimeMs)}</dd>
+          <dt>Permissions</dt>
+          <dd className="chmod-row">
+            <code className="mono">{props.modeString}</code>
+            <input
+              type="text"
+              className="octal-input mono"
+              value={octal}
+              maxLength={3}
+              onChange={(e) => setOctal(e.target.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Enter") void applyChmod();
+              }}
+            />
+            <button type="button" className="btn btn-xs" onClick={() => void applyChmod()}>
+              Apply chmod
+            </button>
+          </dd>
+        </dl>
+      )}
+    </Modal>
   );
 }
 
@@ -550,7 +546,6 @@ export function AskAgentDialog({
 }) {
   const [question, setQuestion] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  useEscape(onClose);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -563,45 +558,14 @@ export function AskAgentDialog({
   };
 
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal-md" role="dialog" aria-label="Ask agent about selected files">
-        <div className="modal-header">
-          <div className="modal-title-group">
-            <span className="modal-badge">Mirador</span>
-            <h2 className="modal-title">Ask agent ({paths.length} file{paths.length === 1 ? "" : "s"})</h2>
-          </div>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        </div>
-        <div className="modal-body">
-          <ul className="path-preview-list">
-            {paths.slice(0, 6).map((p) => (
-              <li key={p} className="mono">
-                {p}
-              </li>
-            ))}
-            {paths.length > 6 && <li>…and {paths.length - 6} more</li>}
-          </ul>
-          <label className="field" style={{ marginTop: 10 }}>
-            <span>What should the agent do?</span>
-            <textarea
-              ref={inputRef}
-              rows={3}
-              value={question}
-              placeholder="e.g. Compare these two files and explain the differences"
-              onChange={(e) => setQuestion(e.target.value)}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-                if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                  onPrompt(buildMessage());
-                  onClose();
-                }
-              }}
-            />
-          </label>
-        </div>
-        <div className="modal-footer">
+    <Modal
+      size="md"
+      ariaLabel="Ask agent about selected files"
+      badge="Mirador"
+      title={`Ask agent (${paths.length} file${paths.length === 1 ? "" : "s"})`}
+      onRequestClose={onClose}
+      footer={
+        <>
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
@@ -626,9 +590,35 @@ export function AskAgentDialog({
           >
             Send to current chat
           </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+    >
+      <ul className="path-preview-list">
+        {paths.slice(0, 6).map((p) => (
+          <li key={p} className="mono">
+            {p}
+          </li>
+        ))}
+        {paths.length > 6 && <li>…and {paths.length - 6} more</li>}
+      </ul>
+      <label className="field" style={{ marginTop: 10 }}>
+        <span>What should the agent do?</span>
+        <textarea
+          ref={inputRef}
+          rows={3}
+          value={question}
+          placeholder="e.g. Compare these two files and explain the differences"
+          onChange={(e) => setQuestion(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              onPrompt(buildMessage());
+              onClose();
+            }
+          }}
+        />
+      </label>
+    </Modal>
   );
 }
 
@@ -636,22 +626,25 @@ const SHORTCUTS: [string, string][] = [
   ["Tab", "Switch active pane"],
   ["↑ / ↓ / Home / End", "Move cursor"],
   ["Enter", "Open folder, enter archive, or view file"],
-  ["Backspace", "Parent folder (or exit archive)"],
+  ["Backspace", "Parent folder (focusing exited folder) or exit archive"],
   ["Space / Insert", "Toggle selection (Space on folder calculates size)"],
   ["+ / - / *", "Select by pattern / Unselect by pattern / Invert selection"],
   ["Ctrl/Cmd+A", "Select all entries"],
+  ["Ctrl/Cmd+Shift+C", "Copy selected path(s) to clipboard"],
   ["F2 or Shift+F6", "Rename item in place"],
-  ["F3", "Quick view (text, Markdown, image, hex)"],
+  ["F3", "View file (HTML rendered, Markdown, audio, video, image, code, hex)"],
   ["F4 / Shift+F4", "Edit file / Create new file"],
   ["F5 / F6", "Copy / Move to opposite pane"],
   ["F7", "Create new folder"],
   ["F8 / Shift+F8", "Move to Trash (with Undo) / Permanent delete"],
   ["Alt+F5 / Alt+F9", "Pack to archive / Unpack archive"],
   ["Alt+F7", "Recursive file & content search (with Feed to listbox)"],
+  ["Ctrl+Q", "Toggle Quick View preview in opposite pane"],
   ["Ctrl+M", "Multi-Rename Tool"],
   ["Shift+F2", "Compare left & right directories"],
+  ["Ctrl+Left / Ctrl+Right", "Open folder under cursor in opposite pane"],
   ["Ctrl+U / Alt+=", "Swap panes / Mirror active folder to opposite pane"],
-  ["Ctrl+T / Ctrl+W", "New folder tab / Close folder tab"],
+  ["Ctrl+T / Ctrl+W / Ctrl+Tab", "New tab / Close tab / Cycle folder tabs"],
   ["Ctrl+D", "Directory Hotlist (bookmarks)"],
   ["Ctrl+H", "Toggle hidden files"],
   ["Ctrl+L", "Edit path bar directly"],
@@ -662,30 +655,16 @@ const SHORTCUTS: [string, string][] = [
 ];
 
 export function HelpDialog({ onClose }: { onClose(): void }) {
-  useEscape(onClose);
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal modal-md" role="dialog" aria-label="Keyboard shortcuts">
-        <div className="modal-header">
-          <div className="modal-title-group">
-            <span className="modal-badge">F1</span>
-            <h2 className="modal-title">Commander shortcuts</h2>
+    <Modal size="md" ariaLabel="Keyboard shortcuts" badge="F1" title="Commander shortcuts" onRequestClose={onClose}>
+      <div className="shortcut-grid">
+        {SHORTCUTS.map(([keys, desc]) => (
+          <div key={keys} className="shortcut-row">
+            <kbd>{keys}</kbd>
+            <span>{desc}</span>
           </div>
-          <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}>
-            <CloseIcon />
-          </button>
-        </div>
-        <div className="modal-body">
-          <div className="shortcut-grid">
-            {SHORTCUTS.map(([keys, desc]) => (
-              <div key={keys} className="shortcut-row">
-                <kbd>{keys}</kbd>
-                <span>{desc}</span>
-              </div>
-            ))}
-          </div>
-        </div>
+        ))}
       </div>
-    </div>
+    </Modal>
   );
 }

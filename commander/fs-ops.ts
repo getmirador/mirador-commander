@@ -1,23 +1,12 @@
 import { execFile } from "node:child_process";
-import {
-  chmodSync,
-  cpSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readdirSync,
-  readlinkSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { chmod, cp, lstat, mkdir, readdir, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import {
   extensionOf,
   extractArchiveSubtree,
   isArchiveFilename,
+  isWithinDir,
   listArchiveDirectory,
   parseArchivePath,
   sortEntries,
@@ -34,6 +23,17 @@ import type {
   TransferResult,
   TrashedItem,
 } from "./model.ts";
+
+const CASE_INSENSITIVE_FS = process.platform === "darwin" || process.platform === "win32";
+
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await lstat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function expandPath(raw: string, baseDir?: string): string {
   const trimmed = raw.trim();
@@ -55,12 +55,12 @@ export function formatModeString(mode: number, isDir: boolean, isSymlink: boolea
   return prefix + bits.map((bit, idx) => ((mode & bit) !== 0 ? chars[idx] : "-")).join("");
 }
 
-export function readDirectory(
+export async function readDirectory(
   rawPath: string,
   showHidden: boolean,
   sortField: SortField,
   sortDir: SortDir,
-): DirectoryListing {
+): Promise<DirectoryListing> {
   const archive = parseArchivePath(rawPath);
   if (archive) {
     return listArchiveDirectory(expandPath(archive.archivePath), archive.innerPath, showHidden, sortField, sortDir);
@@ -70,7 +70,7 @@ export function readDirectory(
   const parentPath = parent === dirPath ? null : parent;
 
   try {
-    const dirents = readdirSync(dirPath, { withFileTypes: true });
+    const dirents = await readdir(dirPath, { withFileTypes: true });
     const entries: FileEntry[] = [];
     for (const dirent of dirents) {
       const hidden = dirent.name.startsWith(".");
@@ -85,14 +85,14 @@ export function readDirectory(
       let readable = true;
 
       try {
-        const lstat = lstatSync(fullPath);
-        size = lstat.size;
-        mtimeMs = lstat.mtimeMs;
-        mode = lstat.mode;
+        const lst = await lstat(fullPath);
+        size = lst.size;
+        mtimeMs = lst.mtimeMs;
+        mode = lst.mode;
         if (isSymlink) {
           try {
-            symlinkTarget = readlinkSync(fullPath);
-            const targetStat = statSync(fullPath);
+            symlinkTarget = await readlink(fullPath);
+            const targetStat = await stat(fullPath);
             isDir = targetStat.isDirectory();
             size = targetStat.size;
             mtimeMs = targetStat.mtimeMs;
@@ -137,13 +137,13 @@ export function readDirectory(
   }
 }
 
-export function uniquePathInDir(dir: string, name: string): string {
+export async function uniquePathInDir(dir: string, name: string): Promise<string> {
   let candidate = join(dir, name);
-  if (!existsSync(candidate)) return candidate;
+  if (!(await pathExists(candidate))) return candidate;
   const ext = extname(name);
   const stem = ext ? name.slice(0, -ext.length) : name;
   let counter = 2;
-  while (existsSync(candidate)) {
+  while (await pathExists(candidate)) {
     candidate = join(dir, `${stem} (${counter})${ext}`);
     counter++;
   }
@@ -151,19 +151,16 @@ export function uniquePathInDir(dir: string, name: string): string {
 }
 
 function isSameOrDescendant(source: string, destDir: string): boolean {
-  const src = resolve(source);
-  const dst = resolve(destDir);
-  return dst === src || dst.startsWith(src + "/");
+  return isWithinDir(source, destDir);
 }
 
-function detectConflicts(sources: string[], destDir: string): ConflictItem[] {
+async function detectConflicts(sources: string[], destDir: string): Promise<ConflictItem[]> {
   const conflicts: ConflictItem[] = [];
   for (const source of sources) {
     const target = join(destDir, basename(source));
     if (resolve(source) === resolve(target)) continue;
-    if (!existsSync(target)) continue;
-    const srcStat = lstatSync(source);
-    const dstStat = lstatSync(target);
+    if (!(await pathExists(target))) continue;
+    const [srcStat, dstStat] = await Promise.all([lstat(source), lstat(target)]);
     conflicts.push({
       source,
       target,
@@ -177,32 +174,36 @@ function detectConflicts(sources: string[], destDir: string): ConflictItem[] {
   return conflicts;
 }
 
-export function copyEntries(sources: string[], rawDestDir: string, policy: ConflictPolicy): TransferResult {
+export async function copyEntries(sources: string[], rawDestDir: string, policy: ConflictPolicy): Promise<TransferResult> {
   if (sources.length === 0) throw new Error("Nothing selected to copy.");
   const destDir = expandPath(rawDestDir);
   if (parseArchivePath(destDir)) throw new Error("Copy destination cannot be inside an archive. Use Alt+F5 to pack.");
-  mkdirSync(destDir, { recursive: true });
+  await mkdir(destDir, { recursive: true });
 
-  // Handle sources coming from inside an archive.
   const firstArchive = parseArchivePath(sources[0]!);
   if (firstArchive) {
     const innerPaths = sources
       .map((s) => parseArchivePath(s))
       .filter((loc): loc is NonNullable<typeof loc> => loc !== null && loc.archivePath === firstArchive.archivePath)
       .map((loc) => loc.innerPath);
-    const createdPaths = extractArchiveSubtree(firstArchive.archivePath, innerPaths, destDir);
+    const createdPaths = await extractArchiveSubtree(firstArchive.archivePath, innerPaths, destDir);
     return { done: createdPaths.length, skipped: 0, conflicts: [], createdPaths };
   }
 
   for (const src of sources) {
-    if (!existsSync(src)) throw new Error(`Source not found: ${src}`);
-    if (lstatSync(src).isDirectory() && isSameOrDescendant(src, destDir)) {
+    let srcStat;
+    try {
+      srcStat = await lstat(src);
+    } catch {
+      throw new Error(`Source not found: ${src}`);
+    }
+    if (srcStat.isDirectory() && isSameOrDescendant(src, destDir)) {
       throw new Error(`Cannot copy folder "${basename(src)}" into itself.`);
     }
   }
 
   if (policy === "ask") {
-    const conflicts = detectConflicts(sources, destDir);
+    const conflicts = await detectConflicts(sources, destDir);
     if (conflicts.length > 0) return { done: 0, skipped: 0, conflicts, createdPaths: [] };
   }
 
@@ -214,18 +215,17 @@ export function copyEntries(sources: string[], rawDestDir: string, policy: Confl
     const name = basename(source);
     let target = join(destDir, name);
     if (resolve(source) === resolve(target)) {
-      // Copying a file onto the same directory duplicates it with a suffix.
-      target = uniquePathInDir(destDir, name);
-    } else if (existsSync(target)) {
+      target = await uniquePathInDir(destDir, name);
+    } else if (await pathExists(target)) {
       if (policy === "skip") {
         skipped++;
         continue;
       }
       if (policy === "rename") {
-        target = uniquePathInDir(destDir, name);
+        target = await uniquePathInDir(destDir, name);
       }
     }
-    cpSync(source, target, { recursive: true, force: true, preserveTimestamps: true });
+    await cp(source, target, { recursive: true, force: true, preserveTimestamps: true });
     createdPaths.push(target);
     done++;
   }
@@ -233,35 +233,40 @@ export function copyEntries(sources: string[], rawDestDir: string, policy: Confl
   return { done, skipped, conflicts: [], createdPaths };
 }
 
-function moveCrossDeviceSafe(source: string, target: string) {
+async function moveCrossDeviceSafe(source: string, target: string) {
   try {
-    renameSync(source, target);
+    await rename(source, target);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "EXDEV") throw error;
-    cpSync(source, target, { recursive: true, force: true, preserveTimestamps: true });
-    rmSync(source, { recursive: true, force: true });
+    await cp(source, target, { recursive: true, force: true, preserveTimestamps: true });
+    await rm(source, { recursive: true, force: true });
   }
 }
 
-export function moveEntries(sources: string[], rawDestDir: string, policy: ConflictPolicy): TransferResult {
+export async function moveEntries(sources: string[], rawDestDir: string, policy: ConflictPolicy): Promise<TransferResult> {
   if (sources.length === 0) throw new Error("Nothing selected to move.");
   const destDir = expandPath(rawDestDir);
   if (parseArchivePath(destDir)) throw new Error("Move destination cannot be inside an archive.");
   if (sources.some((src) => parseArchivePath(src) !== null)) {
     throw new Error("Cannot move directly out of an archive. Use F5 Copy to extract.");
   }
-  mkdirSync(destDir, { recursive: true });
+  await mkdir(destDir, { recursive: true });
 
   for (const src of sources) {
-    if (!existsSync(src)) throw new Error(`Source not found: ${src}`);
-    if (lstatSync(src).isDirectory() && isSameOrDescendant(src, destDir)) {
+    let srcStat;
+    try {
+      srcStat = await lstat(src);
+    } catch {
+      throw new Error(`Source not found: ${src}`);
+    }
+    if (srcStat.isDirectory() && isSameOrDescendant(src, destDir)) {
       throw new Error(`Cannot move folder "${basename(src)}" into itself.`);
     }
   }
 
   if (policy === "ask") {
-    const conflicts = detectConflicts(sources, destDir);
+    const conflicts = await detectConflicts(sources, destDir);
     if (conflicts.length > 0) return { done: 0, skipped: 0, conflicts, createdPaths: [] };
   }
 
@@ -276,18 +281,18 @@ export function moveEntries(sources: string[], rawDestDir: string, policy: Confl
       skipped++;
       continue;
     }
-    if (existsSync(target)) {
+    if (await pathExists(target)) {
       if (policy === "skip") {
         skipped++;
         continue;
       }
       if (policy === "rename") {
-        target = uniquePathInDir(destDir, name);
+        target = await uniquePathInDir(destDir, name);
       } else if (policy === "overwrite") {
-        rmSync(target, { recursive: true, force: true });
+        await rm(target, { recursive: true, force: true });
       }
     }
-    moveCrossDeviceSafe(source, target);
+    await moveCrossDeviceSafe(source, target);
     createdPaths.push(target);
     done++;
   }
@@ -295,7 +300,7 @@ export function moveEntries(sources: string[], rawDestDir: string, policy: Confl
   return { done, skipped, conflicts: [], createdPaths };
 }
 
-export function renameEntry(rawPath: string, newName: string): { from: string; to: string } {
+export async function renameEntry(rawPath: string, newName: string): Promise<{ from: string; to: string }> {
   const from = expandPath(rawPath);
   const trimmed = newName.trim();
   if (!trimmed || trimmed.includes("/") || trimmed.includes("\\") || trimmed === "." || trimmed === "..") {
@@ -303,29 +308,43 @@ export function renameEntry(rawPath: string, newName: string): { from: string; t
   }
   const to = join(dirname(from), trimmed);
   if (from === to) return { from, to };
-  if (existsSync(to)) throw new Error(`"${trimmed}" already exists in this folder.`);
-  renameSync(from, to);
+
+  const isCaseOnlyRename = CASE_INSENSITIVE_FS && from.toLowerCase() === to.toLowerCase();
+  if (isCaseOnlyRename) {
+    const temp = join(dirname(from), `.commander-ren-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    await rename(from, temp);
+    try {
+      await rename(temp, to);
+    } catch (error) {
+      await rename(temp, from).catch(() => {});
+      throw error;
+    }
+    return { from, to };
+  }
+
+  if (await pathExists(to)) throw new Error(`"${trimmed}" already exists in this folder.`);
+  await rename(from, to);
   return { from, to };
 }
 
-export function makeDirectory(rawParentDir: string, name: string): string {
+export async function makeDirectory(rawParentDir: string, name: string): Promise<string> {
   const parentDir = expandPath(rawParentDir);
   const trimmed = name.trim();
   if (!trimmed) throw new Error("Folder name cannot be empty.");
   const target = resolve(parentDir, trimmed);
-  if (existsSync(target)) throw new Error(`"${trimmed}" already exists.`);
-  mkdirSync(target, { recursive: true });
+  if (await pathExists(target)) throw new Error(`"${trimmed}" already exists.`);
+  await mkdir(target, { recursive: true });
   return target;
 }
 
-export function createFile(rawParentDir: string, name: string): string {
+export async function createFile(rawParentDir: string, name: string): Promise<string> {
   const parentDir = expandPath(rawParentDir);
   const trimmed = name.trim();
   if (!trimmed) throw new Error("File name cannot be empty.");
   const target = resolve(parentDir, trimmed);
-  if (existsSync(target)) throw new Error(`"${trimmed}" already exists.`);
-  mkdirSync(dirname(target), { recursive: true });
-  writeFileSync(target, "", "utf8");
+  if (await pathExists(target)) throw new Error(`"${trimmed}" already exists.`);
+  await mkdir(dirname(target), { recursive: true });
+  await writeFile(target, "", "utf8");
   return target;
 }
 
@@ -335,7 +354,7 @@ function trashDirectory(): string {
   return join(homedir(), ".local", "share", "Trash", "files");
 }
 
-export function deleteEntries(paths: string[], permanent: boolean): DeleteResult {
+export async function deleteEntries(paths: string[], permanent: boolean): Promise<DeleteResult> {
   if (paths.length === 0) throw new Error("Nothing selected to delete.");
   if (paths.some((p) => parseArchivePath(p) !== null)) {
     throw new Error("Deleting individual files inside an archive is not supported.");
@@ -346,58 +365,60 @@ export function deleteEntries(paths: string[], permanent: boolean): DeleteResult
   if (permanent) {
     for (const raw of paths) {
       const target = expandPath(raw);
-      if (!existsSync(target)) continue;
-      rmSync(target, { recursive: true, force: true });
+      if (!(await pathExists(target))) continue;
+      await rm(target, { recursive: true, force: true });
       deleted++;
     }
     return { deleted, permanent: true, trashed };
   }
 
   const trash = trashDirectory();
-  mkdirSync(trash, { recursive: true });
+  await mkdir(trash, { recursive: true });
   for (const raw of paths) {
     const target = expandPath(raw);
-    if (!existsSync(target)) continue;
-    const dest = uniquePathInDir(trash, basename(target));
-    moveCrossDeviceSafe(target, dest);
+    if (!(await pathExists(target))) continue;
+    const dest = await uniquePathInDir(trash, basename(target));
+    await moveCrossDeviceSafe(target, dest);
     trashed.push({ originalPath: target, trashPath: dest });
     deleted++;
   }
   return { deleted, permanent: false, trashed };
 }
 
-export function restoreTrashed(items: TrashedItem[]): number {
+export async function restoreTrashed(items: TrashedItem[]): Promise<number> {
   let restored = 0;
   for (const item of items) {
-    if (!existsSync(item.trashPath)) continue;
-    mkdirSync(dirname(item.originalPath), { recursive: true });
-    const dest = existsSync(item.originalPath)
-      ? uniquePathInDir(dirname(item.originalPath), basename(item.originalPath))
+    if (!(await pathExists(item.trashPath))) continue;
+    await mkdir(dirname(item.originalPath), { recursive: true });
+    const dest = (await pathExists(item.originalPath))
+      ? await uniquePathInDir(dirname(item.originalPath), basename(item.originalPath))
       : item.originalPath;
-    moveCrossDeviceSafe(item.trashPath, dest);
+    await moveCrossDeviceSafe(item.trashPath, dest);
     restored++;
   }
   return restored;
 }
 
-export function calculateDirSize(dirPath: string): { size: number; files: number; folders: number } {
+export async function calculateDirSize(dirPath: string): Promise<{ size: number; files: number; folders: number }> {
   let size = 0;
   let files = 0;
   let folders = 0;
-  const walk = (current: string) => {
+  const stack: string[] = [expandPath(dirPath)];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
     let entries;
     try {
-      entries = readdirSync(current, { withFileTypes: true });
+      entries = await readdir(current, { withFileTypes: true });
     } catch {
-      return;
+      continue;
     }
     for (const entry of entries) {
       const full = join(current, entry.name);
       try {
-        const st = lstatSync(full);
+        const st = await lstat(full);
         if (st.isDirectory()) {
           folders++;
-          walk(full);
+          stack.push(full);
         } else {
           files++;
           size += st.size;
@@ -406,22 +427,21 @@ export function calculateDirSize(dirPath: string): { size: number; files: number
         // Skip unreadable entries.
       }
     }
-  };
-  walk(expandPath(dirPath));
+  }
   return { size, files, folders };
 }
 
-export function getEntryProperties(rawPath: string, computeDirSize = false): EntryProperties {
+export async function getEntryProperties(rawPath: string, computeDirSize = false): Promise<EntryProperties> {
   const fullPath = expandPath(rawPath);
-  const st = lstatSync(fullPath);
+  const st = await lstat(fullPath);
   const isSymlink = st.isSymbolicLink();
   let isDir = st.isDirectory();
   let symlinkTarget: string | undefined;
   let size = st.size;
   if (isSymlink) {
     try {
-      symlinkTarget = readlinkSync(fullPath);
-      const targetSt = statSync(fullPath);
+      symlinkTarget = await readlink(fullPath);
+      const targetSt = await stat(fullPath);
       isDir = targetSt.isDirectory();
       size = targetSt.size;
     } catch {
@@ -431,7 +451,7 @@ export function getEntryProperties(rawPath: string, computeDirSize = false): Ent
   let dirFileCount: number | undefined;
   let dirFolderCount: number | undefined;
   if (isDir && computeDirSize) {
-    const totals = calculateDirSize(fullPath);
+    const totals = await calculateDirSize(fullPath);
     size = totals.size;
     dirFileCount = totals.files;
     dirFolderCount = totals.folders;
@@ -454,17 +474,17 @@ export function getEntryProperties(rawPath: string, computeDirSize = false): Ent
   };
 }
 
-export function chmodEntry(rawPath: string, mode: number): void {
+export async function chmodEntry(rawPath: string, mode: number): Promise<void> {
   const fullPath = expandPath(rawPath);
   if (!Number.isInteger(mode) || mode < 0 || mode > 0o777) {
     throw new Error("Invalid permission mode (expected octal 000–777).");
   }
-  chmodSync(fullPath, mode);
+  await chmod(fullPath, mode);
 }
 
-export function openExternally(rawPath: string, how: "editor" | "reveal" | "open"): void {
+export async function openExternally(rawPath: string, how: "editor" | "reveal" | "open"): Promise<void> {
   const fullPath = expandPath(rawPath);
-  if (!existsSync(fullPath)) throw new Error(`File not found: ${fullPath}`);
+  if (!(await pathExists(fullPath))) throw new Error(`File not found: ${fullPath}`);
 
   if (how === "editor") {
     const editorEnv = process.env.VISUAL || process.env.EDITOR;

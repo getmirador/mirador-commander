@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import host from "../host.ts";
@@ -20,12 +20,15 @@ function memoryStorage(): CanvasPluginStorage {
 let root: string;
 let wsDir: string;
 let subDir: string;
+let sampleFile: string;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "commander-host-test-"));
   wsDir = join(root, "project");
   subDir = join(wsDir, "src");
   mkdirSync(subDir, { recursive: true });
+  sampleFile = join(subDir, "app.ts");
+  writeFileSync(sampleFile, "export const x = 1;\n");
 });
 
 afterEach(() => {
@@ -33,11 +36,11 @@ afterEach(() => {
 });
 
 describe("host integration", () => {
-  test("workspaceTab, window, bookmarks, and MCP tools work together", async () => {
+  test("workspaceTab, window, bookmarks, layout sanitization, and MCP tools work together", async () => {
     const wsStorage = memoryStorage();
     const sharedStorage = memoryStorage();
     let changedCalls = 0;
-    const workspace: PluginWorkspace = { id: "ws-1", name: "Kite", folder: wsDir };
+    const workspace: PluginWorkspace = { id: `ws-${Date.now()}`, name: "Kite", folder: wsDir };
     const tabCtx: WorkspaceTabContext = {
       workspace,
       storage: wsStorage,
@@ -60,6 +63,15 @@ describe("host integration", () => {
     expect(initialState.place).toBe("tab");
     expect(initialState.workspaceFolder).toBe(wsDir);
     expect(initialState.panes.left.tabs[0]!.path).toBe(wsDir);
+
+    // commander_state falls back to persisted layout before any live selection is recorded
+    const fallbackStateText = await host.tools.commander_state!.run({}, {
+      conversationId: "conv-1",
+      workspace,
+      storage: sharedStorage,
+      caller: "agent",
+    });
+    expect(fallbackStateText).toContain(wsDir);
 
     // Bookmarks persist across tab & standalone window via sharedStorage
     await host.workspaceTab!.action!({ kind: "add-bookmark", name: "Source", path: subDir }, tabCtx);
@@ -94,26 +106,48 @@ describe("host integration", () => {
     });
     expect(stateText).toContain("README.md");
 
-    // Open folder via commander_open MCP tool
-    const openText = await host.tools.commander_open!.run({ right: "src", active: "right" }, {
+    // Open a file via commander_open: opens parent folder and records pendingFocus on the file
+    const openText = await host.tools.commander_open!.run({ right: "src/app.ts", active: "right" }, {
       conversationId: "conv-1",
       workspace,
       storage: sharedStorage,
       caller: "agent",
     });
-    expect(openText).toContain(subDir);
+    expect(openText).toContain(sampleFile);
     expect(changedCalls).toBe(2);
 
     const updatedState = (await host.workspaceTab!.state(tabCtx)) as CommanderHostState;
     expect(updatedState.activePane).toBe("right");
     expect(updatedState.panes.right.tabs[0]!.path).toBe(subDir);
+    expect(updatedState.pendingFocus?.pane).toBe("right");
+    expect(updatedState.pendingFocus?.path).toBe(sampleFile);
 
-    // Saving layout updates revision, records clientId, and calls changed() so Mirador caches the new panes
+    // Saving layout strips transient virtual search tabs from storage
+    const panesWithSearch = {
+      ...updatedState.panes,
+      right: {
+        tabs: [
+          ...updatedState.panes.right.tabs,
+          {
+            id: "search-1",
+            path: "search://123",
+            title: "Search: *",
+            history: ["search://123"],
+            historyIndex: 0,
+            sortField: "name" as const,
+            sortDir: "asc" as const,
+            showHidden: false,
+            virtualSearch: { query: "*", rootPath: wsDir, entries: [], truncated: false },
+          },
+        ],
+        activeTabId: "search-1",
+      },
+    };
     const beforeChanged = changedCalls;
     await host.workspaceTab!.action!(
       {
         kind: "save-layout",
-        panes: updatedState.panes,
+        panes: panesWithSearch,
         activePane: "left",
         clientId: "view-abc",
       },
@@ -124,5 +158,6 @@ describe("host integration", () => {
     expect(afterSave.activePane).toBe("left");
     expect(afterSave.lastSavedBy).toBe("view-abc");
     expect(afterSave.revision).toBeGreaterThan(updatedState.revision);
+    expect(afterSave.panes.right.tabs.every((t) => !t.virtualSearch)).toBe(true);
   });
 });

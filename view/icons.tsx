@@ -30,6 +30,21 @@ export const ImageIcon = () => (
   </svg>
 );
 
+export const AudioIcon = () => (
+  <svg {...S} className="entry-icon icon-audio">
+    <path d="M9 18V5l12-2v13" />
+    <circle cx="6" cy="18" r="3" />
+    <circle cx="18" cy="16" r="3" />
+  </svg>
+);
+
+export const VideoIcon = () => (
+  <svg {...S} className="entry-icon icon-video">
+    <rect x="2" y="5" width="15" height="14" rx="2" />
+    <polygon points="17 9 22 6 22 18 17 15 17 9" />
+  </svg>
+);
+
 export const CodeIcon = () => (
   <svg {...S} className="entry-icon icon-code">
     <polyline points="8 7 3 12 8 17" />
@@ -46,9 +61,11 @@ export const SymlinkIcon = () => (
 );
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"]);
+const AUDIO_EXTS = new Set(["mp3", "wav", "ogg", "m4a", "aac", "flac", "opus", "weba"]);
+const VIDEO_EXTS = new Set(["mp4", "webm", "mov", "m4v", "ogv"]);
 const CODE_EXTS = new Set([
   "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "java", "kt", "c", "h", "cpp", "hpp",
-  "cs", "swift", "rb", "php", "sh", "zsh", "bash", "json", "yaml", "yml", "toml", "css", "html", "sql",
+  "cs", "swift", "rb", "php", "sh", "zsh", "bash", "json", "yaml", "yml", "toml", "css", "html", "htm", "sql",
 ]);
 
 export function EntryIcon({ entry }: { entry: FileEntry }) {
@@ -56,6 +73,8 @@ export function EntryIcon({ entry }: { entry: FileEntry }) {
   if (entry.isSymlink) return <SymlinkIcon />;
   if (entry.isArchive) return <ArchiveIcon />;
   if (IMAGE_EXTS.has(entry.ext)) return <ImageIcon />;
+  if (AUDIO_EXTS.has(entry.ext)) return <AudioIcon />;
+  if (VIDEO_EXTS.has(entry.ext)) return <VideoIcon />;
   if (CODE_EXTS.has(entry.ext)) return <CodeIcon />;
   return <FileIcon />;
 }
@@ -98,6 +117,32 @@ export const RefreshIcon = () => (
 
 export const EyeIcon = () => (
   <svg {...S}><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" /><circle cx="12" cy="12" r="3" /></svg>
+);
+
+export const QuickViewIcon = () => (
+  <svg {...S}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <line x1="12" y1="4" x2="12" y2="20" />
+    <line x1="15" y1="9" x2="18" y2="9" />
+    <line x1="15" y1="13" x2="18" y2="13" />
+  </svg>
+);
+
+export const ExternalLinkIcon = () => (
+  <svg {...S}>
+    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+    <polyline points="15 3 21 3 21 9" />
+    <line x1="10" y1="14" x2="21" y2="3" />
+  </svg>
+);
+
+export const FullscreenIcon = () => (
+  <svg {...S}>
+    <polyline points="15 3 21 3 21 9" />
+    <polyline points="9 21 3 21 3 15" />
+    <line x1="21" y1="3" x2="14" y2="10" />
+    <line x1="3" y1="21" x2="10" y2="14" />
+  </svg>
 );
 
 export const FilterIcon = () => (

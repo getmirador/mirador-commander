@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -33,84 +33,88 @@ afterEach(() => {
 });
 
 describe("fs-ops", () => {
-  test("lists directories first, sorts by field, and filters dotfiles", () => {
+  test("lists directories first, sorts by field, and filters dotfiles", async () => {
     const left = join(root, "left");
     mkdirSync(join(left, "zeta-dir"));
     writeFileSync(join(left, "b.txt"), "bb");
     writeFileSync(join(left, "a.js"), "aaaa");
     writeFileSync(join(left, ".secret"), "hidden");
 
-    const visible = readDirectory(left, false, "name", "asc");
+    const visible = await readDirectory(left, false, "name", "asc");
     expect(visible.entries.map((e) => e.name)).toEqual(["zeta-dir", "a.js", "b.txt"]);
 
-    const withHidden = readDirectory(left, true, "size", "desc");
+    const withHidden = await readDirectory(left, true, "size", "desc");
     expect(withHidden.entries[0]!.name).toBe("zeta-dir");
     expect(withHidden.entries.slice(1).map((e) => e.name)).toEqual([".secret", "a.js", "b.txt"]);
   });
 
-  test("copy handles conflicts with ask / overwrite / skip / rename", () => {
+  test("copy handles conflicts with ask / overwrite / skip / rename", async () => {
     const src = join(root, "left", "note.txt");
     const dstDir = join(root, "right");
     writeFileSync(src, "new content");
     writeFileSync(join(dstDir, "note.txt"), "old content");
 
-    const askRes = copyEntries([src], dstDir, "ask");
+    const askRes = await copyEntries([src], dstDir, "ask");
     expect(askRes.conflicts).toHaveLength(1);
     expect(askRes.done).toBe(0);
 
-    const skipRes = copyEntries([src], dstDir, "skip");
+    const skipRes = await copyEntries([src], dstDir, "skip");
     expect(skipRes.skipped).toBe(1);
     expect(readFileSync(join(dstDir, "note.txt"), "utf8")).toBe("old content");
 
-    const renameRes = copyEntries([src], dstDir, "rename");
+    const renameRes = await copyEntries([src], dstDir, "rename");
     expect(renameRes.done).toBe(1);
     expect(existsSync(join(dstDir, "note (2).txt"))).toBe(true);
 
-    const overwriteRes = copyEntries([src], dstDir, "overwrite");
+    const overwriteRes = await copyEntries([src], dstDir, "overwrite");
     expect(overwriteRes.done).toBe(1);
     expect(readFileSync(join(dstDir, "note.txt"), "utf8")).toBe("new content");
   });
 
-  test("refuses to copy or move a directory into itself", () => {
+  test("refuses to copy or move a directory into itself", async () => {
     const folder = join(root, "left", "nested");
     mkdirSync(join(folder, "child"), { recursive: true });
-    expect(() => copyEntries([folder], join(folder, "child"), "overwrite")).toThrow(/into itself/);
-    expect(() => moveEntries([folder], folder, "overwrite")).toThrow(/into itself/);
+    await expect(copyEntries([folder], join(folder, "child"), "overwrite")).rejects.toThrow(/into itself/);
+    await expect(moveEntries([folder], folder, "overwrite")).rejects.toThrow(/into itself/);
   });
 
-  test("move, rename, mkdir, mkfile, delete to Trash + Undo, and permanent delete", () => {
+  test("move, rename (including case-only rename), mkdir, mkfile, delete to Trash + Undo, and permanent delete", async () => {
     const left = join(root, "left");
     const right = join(root, "right");
 
-    const madeDir = makeDirectory(left, "deep/sub");
+    const madeDir = await makeDirectory(left, "deep/sub");
     expect(existsSync(madeDir)).toBe(true);
 
-    const madeFile = createFile(left, "hello.txt");
+    const madeFile = await createFile(left, "hello.txt");
     writeFileSync(madeFile, "hi there");
 
-    const renamed = renameEntry(madeFile, "greeting.txt");
+    // Case-only rename must succeed even on case-insensitive APFS.
+    const caseRenamed = await renameEntry(madeFile, "Hello.txt");
+    expect(readdirSync(left)).toContain("Hello.txt");
+
+    const renamed = await renameEntry(caseRenamed.to, "greeting.txt");
     expect(existsSync(renamed.to)).toBe(true);
 
-    const moved = moveEntries([renamed.to], right, "ask");
+    const moved = await moveEntries([renamed.to], right, "ask");
     expect(moved.done).toBe(1);
     const movedPath = join(right, "greeting.txt");
     expect(existsSync(movedPath)).toBe(true);
 
-    const trashed = deleteEntries([movedPath], false);
+    const trashed = await deleteEntries([movedPath], false);
     expect(trashed.deleted).toBe(1);
     expect(trashed.trashed).toHaveLength(1);
     expect(existsSync(movedPath)).toBe(false);
 
-    const restored = restoreTrashed(trashed.trashed);
+    const restored = await restoreTrashed(trashed.trashed);
     expect(restored).toBe(1);
     expect(existsSync(movedPath)).toBe(true);
 
-    const perm = deleteEntries([movedPath], true);
+    const perm = await deleteEntries([movedPath], true);
     expect(perm.permanent).toBe(true);
     expect(existsSync(movedPath)).toBe(false);
   });
 
-  test("properties, recursive dir size, and chmod", () => {
+  test("properties, recursive dir size, and chmod", async () => {
     const folder = join(root, "left", "box");
     mkdirSync(join(folder, "inner"), { recursive: true });
     const f1 = join(folder, "a.txt");
@@ -118,11 +122,11 @@ describe("fs-ops", () => {
     writeFileSync(f1, "12345");
     writeFileSync(f2, "67890");
 
-    const totals = calculateDirSize(folder);
+    const totals = await calculateDirSize(folder);
     expect(totals).toEqual({ size: 10, files: 2, folders: 1 });
 
-    chmodEntry(f1, 0o755);
-    const props = getEntryProperties(f1, false);
+    await chmodEntry(f1, 0o755);
+    const props = await getEntryProperties(f1, false);
     expect(props.octalMode).toBe("755");
     expect(props.modeString).toBe("-rwxr-xr-x");
   });

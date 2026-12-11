@@ -70,14 +70,10 @@ export interface WorkspaceSummary {
 
 export interface CommanderPrefs {
   splitRatio: number;
-  confirmDelete: boolean;
-  showHiddenDefault: boolean;
 }
 
 export const DEFAULT_PREFS: CommanderPrefs = {
   splitRatio: 0.5,
-  confirmDelete: true,
-  showHiddenDefault: false,
 };
 
 /** State pushed from the host to the view via mirador.onState. */
@@ -95,8 +91,12 @@ export interface CommanderHostState {
   prefs: CommanderPrefs;
   /** Version bumped whenever pane state changes. */
   revision: number;
+  /** Bumped when agent activity may have changed files on disk, triggering a non-disruptive pane refresh. */
+  fsChangeSeq: number;
   /** View instance id that initiated the latest layout save, so it can ignore its own echo. */
   lastSavedBy?: string;
+  /** Optional path to focus on the specified pane after an external commander_open call. */
+  pendingFocus?: { pane: PaneId; path: string; seq: number };
 }
 
 export interface DirectoryListing {
@@ -142,13 +142,17 @@ export type UndoAction =
 export interface PreviewData {
   path: string;
   name: string;
-  kind: "text" | "markdown" | "image" | "binary";
+  kind: "text" | "markdown" | "html" | "image" | "audio" | "video" | "binary";
   size: number;
   mtimeMs: number;
   text?: string;
+  renderedHtml?: string;
   truncated?: boolean;
   language?: string;
   imageDataUrl?: string;
+  mediaDataUrl?: string;
+  mediaMime?: string;
+  mediaTooLarge?: boolean;
   hexOffset?: number;
   hexTotalBytes?: number;
   hexLines?: string[];
@@ -181,6 +185,7 @@ export interface SearchQuery {
   includeHidden: boolean;
   skipIgnoredDirs: boolean;
   maxResults?: number;
+  searchId?: string;
 }
 
 export interface SearchResponse {
@@ -188,6 +193,7 @@ export interface SearchResponse {
   scannedFiles: number;
   scannedDirs: number;
   truncated: boolean;
+  cancelled?: boolean;
   durationMs: number;
 }
 
@@ -260,11 +266,12 @@ export type CommanderAction =
   | { kind: "delete"; paths: string[]; permanent: boolean }
   | { kind: "undo"; undo: UndoAction }
   | { kind: "preview"; path: string; mode?: "auto" | "text" | "hex"; hexOffset?: number }
-  | { kind: "save-file"; path: string; content: string; expectedMtimeMs?: number }
+  | { kind: "save-file"; path: string; content: string; expectedMtimeMs?: number; force?: boolean }
   | { kind: "properties"; path: string; computeDirSize?: boolean }
   | { kind: "chmod"; path: string; mode: number }
   | { kind: "dir-size"; path: string }
   | { kind: "search"; query: SearchQuery }
+  | { kind: "search-cancel"; searchId: string }
   | { kind: "multi-rename-preview"; paths: string[]; config: MultiRenameConfig }
   | { kind: "multi-rename-apply"; paths: string[]; config: MultiRenameConfig }
   | { kind: "compare-dirs"; leftPath: string; rightPath: string; showHidden: boolean }

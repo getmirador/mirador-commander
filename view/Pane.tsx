@@ -13,6 +13,10 @@ import {
   PlusIcon,
 } from "./icons.tsx";
 
+const ROW_HEIGHT = 24;
+const VIRTUALIZE_THRESHOLD = 200;
+const OVERSCAN_ROWS = 12;
+
 export interface QuickSearchDisplay {
   query: string;
   matchCount: number;
@@ -52,6 +56,7 @@ export interface PaneViewProps {
   onQuickSearchClose(): void;
   onDropEntries(sourcePane: PaneId, paths: string[], targetDir: string, copyMode: boolean): void;
   onContextMenu(e: React.MouseEvent, entry: FileEntry | null): void;
+  onReturnFocus(): void;
 }
 
 export function visibleEntriesOf(listing: DirectoryListing | null, tab: PaneTabState, filterText: string): FileEntry[] {
@@ -102,10 +107,13 @@ export function PaneView(props: PaneViewProps) {
     onQuickSearchClose,
     onDropEntries,
     onContextMenu,
+    onReturnFocus,
   } = props;
 
   const [pathDraft, setPathDraft] = useState(tab.path);
   const [dragOverDir, setDragOverDir] = useState<string | null>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(600);
   const pathInputRef = useRef<HTMLInputElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -134,14 +142,39 @@ export function PaneView(props: PaneViewProps) {
     }
   }, [filterOpen]);
 
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((items) => {
+      const h = items[0]?.contentRect.height;
+      if (h && h > 0) setViewportHeight(h);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   const entries = useMemo(() => visibleEntriesOf(listing, tab, filterText), [listing, tab, filterText]);
   const showParent = hasParentRow(listing, tab);
+  const totalRows = entries.length + (showParent ? 1 : 0);
+  const virtualized = totalRows > VIRTUALIZE_THRESHOLD;
   const crumbs = useMemo(() => buildBreadcrumbs(tab.path), [tab.path]);
 
   useEffect(() => {
-    const rowEl = listRef.current?.querySelector<HTMLElement>(`[data-row-index="${cursorIndex}"]`);
+    const list = listRef.current;
+    if (!list) return;
+    if (virtualized) {
+      const rowTop = cursorIndex * ROW_HEIGHT;
+      const rowBottom = rowTop + ROW_HEIGHT;
+      if (rowTop < list.scrollTop) {
+        list.scrollTop = rowTop;
+      } else if (rowBottom > list.scrollTop + list.clientHeight) {
+        list.scrollTop = rowBottom - list.clientHeight;
+      }
+      return;
+    }
+    const rowEl = list.querySelector<HTMLElement>(`[data-row-index="${cursorIndex}"]`);
     rowEl?.scrollIntoView({ block: "nearest" });
-  }, [cursorIndex, tab.path]);
+  }, [cursorIndex, tab.path, virtualized]);
 
   const stats = useMemo(() => {
     let totalBytes = 0;
@@ -170,6 +203,7 @@ export function PaneView(props: PaneViewProps) {
   const handleDragStart = (e: React.DragEvent, entry: FileEntry) => {
     const dragPaths = selected.has(entry.path) ? [...selected] : [entry.path];
     e.dataTransfer.setData("application/x-mirador-commander", JSON.stringify({ paneId, paths: dragPaths }));
+    e.dataTransfer.setData("text/plain", dragPaths.join("\n"));
     e.dataTransfer.effectAllowed = "copyMove";
   };
 
@@ -192,6 +226,19 @@ export function PaneView(props: PaneViewProps) {
   const canForward = tab.historyIndex < tab.history.length - 1;
   const inArchive = Boolean(listing?.archive);
   const isVirtualSearch = Boolean(tab.virtualSearch);
+
+  // Compute visible slice when virtualizing large directories.
+  const startRow = virtualized ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN_ROWS) : 0;
+  const endRow = virtualized
+    ? Math.min(totalRows, Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + OVERSCAN_ROWS)
+    : totalRows;
+  const topSpacerPx = virtualized ? startRow * ROW_HEIGHT : 0;
+  const bottomSpacerPx = virtualized ? Math.max(0, (totalRows - endRow) * ROW_HEIGHT) : 0;
+
+  const entryStartIdx = Math.max(0, startRow - (showParent ? 1 : 0));
+  const entryEndIdx = Math.max(0, endRow - (showParent ? 1 : 0));
+  const renderParent = showParent && startRow === 0;
+  const renderedEntries = entries.slice(entryStartIdx, entryEndIdx);
 
   return (
     <section
@@ -282,9 +329,11 @@ export function PaneView(props: PaneViewProps) {
               if (e.key === "Enter") {
                 onEditingPathChange(false);
                 if (pathDraft.trim()) onNavigate(pathDraft.trim());
+                onReturnFocus();
               } else if (e.key === "Escape") {
                 setPathDraft(tab.path);
                 onEditingPathChange(false);
+                onReturnFocus();
               }
             }}
             onBlur={() => {
@@ -309,6 +358,7 @@ export function PaneView(props: PaneViewProps) {
                   className={`crumb ${crumb.isArchive ? "archive-crumb" : ""}`}
                   onClick={() => {
                     if (!crumb.path.startsWith("search://")) onNavigate(crumb.path);
+                    onReturnFocus();
                   }}
                 >
                   {crumb.label}
@@ -345,8 +395,10 @@ export function PaneView(props: PaneViewProps) {
               if (e.key === "Escape") {
                 onFilterChange("");
                 onFilterToggle(false);
+                onReturnFocus();
               } else if (e.key === "Enter") {
                 onFilterToggle(false);
+                onReturnFocus();
               }
             }}
           />
@@ -380,6 +432,9 @@ export function PaneView(props: PaneViewProps) {
         className={`pane-list ${dragOverDir === tab.path ? "drag-over" : ""}`}
         role="listbox"
         aria-label={`${paneId} file list`}
+        onScroll={(e) => {
+          if (virtualized) setScrollTop(e.currentTarget.scrollTop);
+        }}
         onContextMenu={(e) => onContextMenu(e, null)}
         onDragOver={(e) => {
           if (isVirtualSearch || inArchive) return;
@@ -394,7 +449,9 @@ export function PaneView(props: PaneViewProps) {
         {listing?.error && <div className="pane-error">{listing.error}</div>}
         {loading && entries.length === 0 && !listing?.error && <div className="pane-empty">Loading…</div>}
 
-        {showParent && (
+        {topSpacerPx > 0 && <div style={{ height: topSpacerPx }} aria-hidden="true" />}
+
+        {renderParent && (
           <div
             role="option"
             aria-selected={cursorIndex === 0}
@@ -414,7 +471,8 @@ export function PaneView(props: PaneViewProps) {
           </div>
         )}
 
-        {entries.map((entry, idx) => {
+        {renderedEntries.map((entry, offsetIdx) => {
+          const idx = entryStartIdx + offsetIdx;
           const rowIndex = showParent ? idx + 1 : idx;
           const isCursor = cursorIndex === rowIndex;
           const isMarked = selected.has(entry.path);
@@ -476,6 +534,8 @@ export function PaneView(props: PaneViewProps) {
             </div>
           );
         })}
+
+        {bottomSpacerPx > 0 && <div style={{ height: bottomSpacerPx }} aria-hidden="true" />}
 
         {!loading && !listing?.error && entries.length === 0 && (
           <div className="pane-empty">{filterText ? `No entries matching "${filterText}".` : "Empty folder"}</div>
@@ -553,7 +613,12 @@ export function PaneView(props: PaneViewProps) {
         <span className="footer-badges">
           {tab.showHidden && <span className="pill">Hidden</span>}
           {inArchive && <span className="pill accent">Archive</span>}
-          {isVirtualSearch && <span className="pill accent">Search ({tab.virtualSearch!.entries.length}{tab.virtualSearch!.truncated ? "+" : ""})</span>}
+          {isVirtualSearch && (
+            <span className="pill accent">
+              Search ({tab.virtualSearch!.entries.length}
+              {tab.virtualSearch!.truncated ? "+" : ""})
+            </span>
+          )}
         </span>
       </div>
     </section>

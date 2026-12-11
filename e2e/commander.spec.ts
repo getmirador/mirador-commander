@@ -42,13 +42,48 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await expect(pane(page, "right").locator('[data-entry-name="src"]')).toBeVisible();
 
     // Both panes should stretch to fill the full split width with no dead whitespace
-    const [containerBox, leftBox, rightBox] = await Promise.all([
+    const [containerBox, leftBox, rightBox, toolbarBox] = await Promise.all([
       tab(page).locator(".panes-container").boundingBox(),
       pane(page, "left").boundingBox(),
       pane(page, "right").boundingBox(),
+      tab(page).locator(".toolbar").boundingBox(),
     ]);
-    expect(containerBox && leftBox && rightBox).toBeTruthy();
+    expect(containerBox && leftBox && rightBox && toolbarBox).toBeTruthy();
     expect(leftBox!.width + rightBox!.width).toBeGreaterThan(containerBox!.width - 12);
+    // Toolbar stays on a single clean row (no orphan wrapped `?` button)
+    expect(toolbarBox!.height).toBeLessThan(44);
+  });
+
+  await test.step("renders HTML preview with inlined audio, plays MP3 inline, and supports Quick View (Ctrl+Q)", async () => {
+    await pane(page, "left").locator('[data-entry-name="media"]').dblclick();
+    await expect(pane(page, "left").locator('[data-entry-name="index.html"]')).toBeVisible();
+
+    // Double-click index.html opens rendered HTML preview (Shadow DOM) with Open in OS + Source toggle
+    await pane(page, "left").locator('[data-entry-name="index.html"]').dblclick();
+    await expect(dialog(page)).toBeVisible();
+    await expect(dialog(page).locator(".html-preview-host")).toBeVisible();
+    await expect(dialog(page).getByRole("button", { name: "Open in OS" })).toBeVisible();
+    // Toggle Source view and back
+    await dialog(page).getByRole("button", { name: "Source" }).click();
+    await expect(dialog(page).locator(".code-pre")).toContainText("TTS Samples");
+    await dialog(page).getByRole("button", { name: "Close" }).click();
+
+    // Double-click clip.mp3 opens inline audio player instead of hex dump
+    await pane(page, "left").locator('[data-entry-name="clip.mp3"]').dblclick();
+    await expect(dialog(page).locator("audio.media-audio")).toBeVisible();
+    await dialog(page).getByRole("button", { name: "Close" }).click();
+
+    // Quick View (Ctrl+Q) previews active file in the opposite pane
+    await pane(page, "left").locator('[data-entry-name="index.html"]').click();
+    await tab(page).locator(".toolbar").getByRole("button", { name: /Quick View/ }).click();
+    await expect(tab(page).locator(".quick-view-pane")).toBeVisible();
+    await expect(tab(page).locator(".quick-view-pane .html-preview-host")).toBeVisible();
+    await tab(page).locator(".quick-view-pane").getByRole("button", { name: "Close Quick View" }).click();
+    await expect(tab(page).locator(".quick-view-pane")).toHaveCount(0);
+
+    // Going up focuses the exited subfolder ("media") instead of resetting to ".."
+    await pane(page, "left").locator('[data-entry-name=".."]').dblclick();
+    await expect(pane(page, "left").locator('[data-entry-name="media"]')).toHaveClass(/cursor/);
   });
 
   await test.step("typing in the file list jumps to the matching folder/file (Quick Search)", async () => {
@@ -98,11 +133,14 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await expect(pane(page, "right").locator('[data-entry-name="alpha.ts"]')).toBeVisible();
     expect(existsSync(join(host.projectDir, "docs", "alpha.ts"))).toBe(true);
 
-    // F4 Edit docs/notes.txt and save
+    // F4 Edit docs/notes.txt: closing with unsaved edits prompts before discarding, then save works
     await pane(page, "right").locator('[data-entry-name="notes.txt"]').click();
     await tab(page).locator(".fkey-bar").getByRole("button", { name: /Edit/ }).click();
     await expect(dialog(page)).toBeVisible();
     await dialog(page).getByLabel("File editor").fill("Updated from Commander F4!\n");
+    await dialog(page).getByRole("button", { name: "Close" }).click();
+    await expect(dialog(page).getByRole("alert")).toContainText("unsaved changes");
+    await dialog(page).getByRole("button", { name: "Keep editing" }).click();
     await dialog(page).getByRole("button", { name: /Save/ }).click();
     await expect(toast(page)).toContainText("Saved notes.txt");
     await dialog(page).getByRole("button", { name: "Close" }).click();
@@ -128,13 +166,21 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await expect(pane(page, "right").locator('[data-entry-name="notes.txt"]')).toBeVisible();
   });
 
-  await test.step("searches recursively by content (Alt+F7) and feeds results to a virtual listbox tab", async () => {
+  await test.step("searches recursively by content (Alt+F7), stacks Viewer over Search, and feeds results to a virtual listbox tab", async () => {
     await tab(page).locator(".toolbar").getByRole("button", { name: "Workspace" }).click();
     await tab(page).locator(".toolbar").getByRole("button", { name: "Search" }).click();
     await expect(dialog(page)).toBeVisible();
     await dialog(page).getByPlaceholder("Optional content match").fill("found-me");
     await dialog(page).getByRole("button", { name: "Start search" }).click();
     await expect(dialog(page)).toContainText("beta.ts");
+
+    // Clicking View stacks the viewer on top of Search without losing search results
+    await dialog(page).getByRole("button", { name: "View" }).first().click();
+    await expect(tab(page).getByRole("dialog")).toHaveCount(2);
+    await tab(page).getByRole("dialog").last().getByRole("button", { name: "Close" }).click();
+    await expect(tab(page).getByRole("dialog")).toHaveCount(1);
+    await expect(dialog(page)).toContainText("beta.ts");
+
     await dialog(page).getByRole("button", { name: "Feed to listbox" }).click();
     await expect(pane(page, "right").locator('[data-entry-name="beta.ts"]')).toBeVisible();
     // Close the search tab

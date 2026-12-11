@@ -1,7 +1,19 @@
-import { existsSync, lstatSync, renameSync } from "node:fs";
+import { lstat, rename } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { expandPath } from "./fs-ops.ts";
 import type { CaseTransform, MultiRenameApplyResult, MultiRenameConfig, MultiRenamePreviewRow } from "./model.ts";
+
+const CASE_INSENSITIVE_FS = process.platform === "darwin" || process.platform === "win32";
+const pathKey = (p: string) => (CASE_INSENSITIVE_FS ? p.toLowerCase() : p);
+
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await lstat(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 function splitNameAndExt(filename: string, isDir: boolean): { stem: string; ext: string } {
   if (isDir) return { stem: filename, ext: "" };
@@ -71,65 +83,67 @@ function applyCaseTransform(value: string, mode: CaseTransform): string {
   }
 }
 
-export function previewMultiRename(rawPaths: string[], config: MultiRenameConfig): MultiRenamePreviewRow[] {
-  // Validate regex upfront so invalid syntax surfaces cleanly.
+export async function previewMultiRename(rawPaths: string[], config: MultiRenameConfig): Promise<MultiRenamePreviewRow[]> {
   if (config.regex && config.search) new RegExp(config.search, config.caseSensitive ? "g" : "gi");
 
   const resolved = rawPaths.map((p) => expandPath(p));
-  const sourceSet = new Set(resolved);
+  const sourceKeys = new Set(resolved.map(pathKey));
 
-  const rows: MultiRenamePreviewRow[] = resolved.map((fullPath, index) => {
-    const dir = dirname(fullPath);
-    const oldName = basename(fullPath);
-    let isDir = false;
-    let mtime = new Date();
-    try {
-      const st = lstatSync(fullPath);
-      isDir = st.isDirectory();
-      mtime = new Date(st.mtimeMs);
-    } catch {
-      // Fallback for dry-run previews.
-    }
+  const rows: MultiRenamePreviewRow[] = await Promise.all(
+    resolved.map(async (fullPath, index) => {
+      const dir = dirname(fullPath);
+      const oldName = basename(fullPath);
+      let isDir = false;
+      let mtime = new Date();
+      try {
+        const st = await lstat(fullPath);
+        isDir = st.isDirectory();
+        mtime = new Date(st.mtimeMs);
+      } catch {
+        // Fallback for dry-run previews.
+      }
 
-    const { stem, ext } = splitNameAndExt(oldName, isDir);
-    const counterNum = config.counterStart + index * config.counterStep;
-    const counter = String(Math.max(0, counterNum)).padStart(Math.max(1, config.counterDigits), "0");
-    const parent = basename(dir);
+      const { stem, ext } = splitNameAndExt(oldName, isDir);
+      const counterNum = config.counterStart + index * config.counterStep;
+      const counter = String(Math.max(0, counterNum)).padStart(Math.max(1, config.counterDigits), "0");
+      const parent = basename(dir);
 
-    const newStem = expandMask(config.nameMask, { stem, ext, parent, counter, mtime });
-    const newExt = isDir ? "" : expandMask(config.extMask, { stem, ext, parent, counter, mtime });
-    const combined = newExt ? `${newStem}.${newExt}` : newStem;
-    const replaced = applySearchReplace(combined, config);
-    const newName = applyCaseTransform(replaced, config.caseTransform).trim();
-    const newPath = join(dir, newName);
+      const newStem = expandMask(config.nameMask, { stem, ext, parent, counter, mtime });
+      const newExt = isDir ? "" : expandMask(config.extMask, { stem, ext, parent, counter, mtime });
+      const combined = newExt ? `${newStem}.${newExt}` : newStem;
+      const replaced = applySearchReplace(combined, config);
+      const newName = applyCaseTransform(replaced, config.caseTransform).trim();
+      const newPath = join(dir, newName);
 
-    let conflict: string | null = null;
-    if (!newName || newName.includes("/") || newName.includes("\\") || newName === "." || newName === "..") {
-      conflict = "Invalid filename";
-    }
+      let conflict: string | null = null;
+      if (!newName || newName.includes("/") || newName.includes("\\") || newName === "." || newName === "..") {
+        conflict = "Invalid filename";
+      }
 
-    return {
-      path: fullPath,
-      dir,
-      oldName,
-      newName,
-      newPath,
-      changed: newName !== oldName,
-      conflict,
-    };
-  });
+      return {
+        path: fullPath,
+        dir,
+        oldName,
+        newName,
+        newPath,
+        changed: newName !== oldName,
+        conflict,
+      };
+    }),
+  );
 
-  // Check duplicate target paths within this batch and collisions with existing untouched files.
   const targetCounts = new Map<string, number>();
   for (const row of rows) {
-    targetCounts.set(row.newPath, (targetCounts.get(row.newPath) ?? 0) + 1);
+    const key = pathKey(row.newPath);
+    targetCounts.set(key, (targetCounts.get(key) ?? 0) + 1);
   }
 
   for (const row of rows) {
     if (row.conflict) continue;
-    if ((targetCounts.get(row.newPath) ?? 0) > 1) {
+    const key = pathKey(row.newPath);
+    if ((targetCounts.get(key) ?? 0) > 1) {
       row.conflict = "Duplicate target name";
-    } else if (row.changed && existsSync(row.newPath) && !sourceSet.has(row.newPath)) {
+    } else if (row.changed && !sourceKeys.has(key) && (await pathExists(row.newPath))) {
       row.conflict = "Target already exists";
     }
   }
@@ -141,8 +155,8 @@ export function previewMultiRename(rawPaths: string[], config: MultiRenameConfig
  * Executes a multi-rename safely using a two-phase rename via temporary names so swaps (a -> b, b -> a)
  * and case-only renames on case-insensitive filesystems (macOS APFS) work reliably.
  */
-export function applyMultiRename(rawPaths: string[], config: MultiRenameConfig): MultiRenameApplyResult {
-  const rows = previewMultiRename(rawPaths, config);
+export async function applyMultiRename(rawPaths: string[], config: MultiRenameConfig): Promise<MultiRenameApplyResult> {
+  const rows = await previewMultiRename(rawPaths, config);
   const bad = rows.find((row) => row.conflict !== null);
   if (bad) throw new Error(`Cannot rename "${bad.oldName}" -> "${bad.newName}": ${bad.conflict}`);
 
@@ -156,21 +170,16 @@ export function applyMultiRename(rawPaths: string[], config: MultiRenameConfig):
     for (let i = 0; i < changed.length; i++) {
       const row = changed[i]!;
       const tempPath = join(row.dir, `.commander-mr-${stamp}-${i}`);
-      renameSync(row.path, tempPath);
+      await rename(row.path, tempPath);
       staged.push({ row, tempPath });
     }
     for (const { row, tempPath } of staged) {
-      renameSync(tempPath, row.newPath);
+      await rename(tempPath, row.newPath);
     }
   } catch (error) {
-    // Best-effort rollback of already-staged entries.
     for (const { row, tempPath } of staged) {
-      if (existsSync(tempPath) && !existsSync(row.path)) {
-        try {
-          renameSync(tempPath, row.path);
-        } catch {
-          // Ignore rollback errors.
-        }
+      if ((await pathExists(tempPath)) && !(await pathExists(row.path))) {
+        await rename(tempPath, row.path).catch(() => {});
       }
     }
     throw error;
@@ -183,17 +192,22 @@ export function applyMultiRename(rawPaths: string[], config: MultiRenameConfig):
 }
 
 /** Reverts a previous multi-rename batch (using the same cycle-safe two-phase rename). */
-export function revertRenamePairs(pairs: { from: string; to: string }[]): number {
-  const existing = pairs.filter((pair) => existsSync(pair.to));
+export async function revertRenamePairs(pairs: { from: string; to: string }[]): Promise<number> {
+  const existing: { from: string; to: string }[] = [];
+  for (const pair of pairs) {
+    if (await pathExists(pair.to)) existing.push(pair);
+  }
   if (existing.length === 0) return 0;
   const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const staged = existing.map((pair, idx) => {
+  const staged: { pair: { from: string; to: string }; tempPath: string }[] = [];
+  for (let idx = 0; idx < existing.length; idx++) {
+    const pair = existing[idx]!;
     const tempPath = join(dirname(pair.to), `.commander-undo-${stamp}-${idx}`);
-    renameSync(pair.to, tempPath);
-    return { pair, tempPath };
-  });
+    await rename(pair.to, tempPath);
+    staged.push({ pair, tempPath });
+  }
   for (const { pair, tempPath } of staged) {
-    renameSync(tempPath, pair.from);
+    await rename(tempPath, pair.from);
   }
   return staged.length;
 }

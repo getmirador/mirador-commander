@@ -60,6 +60,18 @@ export interface PluginBackgroundContext {
   storage: CanvasPluginStorage;
 }
 
+export interface PluginActivityEvent {
+  kind: "user-message" | "turn-started" | "turn-ended" | "tool-started" | "tool-ended";
+  conversationId: string;
+  conversationTitle: string;
+  sessionId: string | null;
+  at: number;
+  ended?: "finished" | "stopped" | "failed";
+  toolCallId?: string;
+  toolKind?: string | null;
+  failed?: boolean;
+}
+
 export interface CanvasHost {
   items: Record<string, never>;
   tools: Record<string, CanvasTool>;
@@ -71,6 +83,7 @@ export interface CanvasHost {
   window?: PluginWindow;
   workspaceTab?: WorkspaceTab;
   background?(context: PluginBackgroundContext): void | Promise<void>;
+  activity?(event: PluginActivityEvent, context: PluginWindowContext): void | Promise<void>;
 }
 
 /** `window.mirador` in the view's frame. */
@@ -82,4 +95,5 @@ export interface PluginViewBridge<State = unknown> {
   startConversation(text: string): Promise<void>;
   addToComposer(text: string): Promise<void>;
   openLink(url: string): void;
+  setFullscreen?(on: boolean): void;
 }

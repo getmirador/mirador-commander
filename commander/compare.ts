@@ -4,9 +4,11 @@ import type { CompareDirsResult } from "./model.ts";
 /** Classic Total Commander Shift+F2: mark files that are unique to a pane or newer than their counterpart. */
 const MTIME_TOLERANCE_MS = 2000;
 
-export function compareDirectories(leftPath: string, rightPath: string, showHidden: boolean): CompareDirsResult {
-  const left = readDirectory(leftPath, showHidden, "name", "asc");
-  const right = readDirectory(rightPath, showHidden, "name", "asc");
+export async function compareDirectories(leftPath: string, rightPath: string, showHidden: boolean): Promise<CompareDirsResult> {
+  const [left, right] = await Promise.all([
+    readDirectory(leftPath, showHidden, "name", "asc"),
+    readDirectory(rightPath, showHidden, "name", "asc"),
+  ]);
   if (left.error) throw new Error(`Left pane: ${left.error}`);
   if (right.error) throw new Error(`Right pane: ${right.error}`);
 

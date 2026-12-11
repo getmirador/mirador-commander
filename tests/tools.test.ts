@@ -18,14 +18,14 @@ afterEach(() => {
 });
 
 describe("searchFiles", () => {
-  test("searches recursively by glob and file content while skipping ignored dirs", () => {
+  test("searches recursively by glob and file content while skipping ignored dirs", async () => {
     mkdirSync(join(root, "src"), { recursive: true });
     mkdirSync(join(root, "node_modules", "pkg"), { recursive: true });
     writeFileSync(join(root, "src", "alpha.ts"), "const needle = 42;\nexport default needle;\n");
     writeFileSync(join(root, "src", "beta.ts"), "const other = 1;\n");
     writeFileSync(join(root, "node_modules", "pkg", "ignored.ts"), "const needle = 99;\n");
 
-    const res = searchFiles({
+    const res = await searchFiles({
       rootPath: root,
       namePattern: "*.ts",
       contentPattern: "needle",
@@ -42,7 +42,7 @@ describe("searchFiles", () => {
 });
 
 describe("multi-rename", () => {
-  test("expands [N], [C], [E], search/replace, case, and applies with cycle-safe swap + undo", () => {
+  test("expands [N], [C], [E], search/replace, case, and applies with cycle-safe swap + undo", async () => {
     const f1 = join(root, "Photo A.JPG");
     const f2 = join(root, "Photo B.JPG");
     writeFileSync(f1, "1");
@@ -60,24 +60,34 @@ describe("multi-rename", () => {
       counterDigits: 2,
     };
 
-    const preview = previewMultiRename([f1, f2], cfg);
+    const preview = await previewMultiRename([f1, f2], cfg);
     expect(preview.map((r) => r.newName)).toEqual(["img_01_photo_a.jpg", "img_02_photo_b.jpg"]);
     expect(preview.every((r) => r.conflict === null)).toBe(true);
 
-    const applied = applyMultiRename([f1, f2], cfg);
+    const applied = await applyMultiRename([f1, f2], cfg);
     expect(applied.renamed).toBe(2);
 
-    const reverted = revertRenamePairs(applied.pairs);
+    const reverted = await revertRenamePairs(applied.pairs);
     expect(reverted).toBe(2);
 
     // Duplicate target collision detection
-    const dupPreview = previewMultiRename([f1, f2], { ...DEFAULT_MULTI_RENAME, nameMask: "same" });
+    const dupPreview = await previewMultiRename([f1, f2], { ...DEFAULT_MULTI_RENAME, nameMask: "same" });
     expect(dupPreview.every((r) => r.conflict === "Duplicate target name")).toBe(true);
+
+    // Case-insensitive duplicate detection on macOS/Windows
+    if (process.platform === "darwin" || process.platform === "win32") {
+      const a = join(root, "a_one.txt");
+      const b = join(root, "A_two.txt");
+      writeFileSync(a, "1");
+      writeFileSync(b, "2");
+      const caseDup = await previewMultiRename([a, b], { ...DEFAULT_MULTI_RENAME, nameMask: "[N1-1]" });
+      expect(caseDup.every((r) => r.conflict === "Duplicate target name")).toBe(true);
+    }
   });
 });
 
 describe("compareDirectories", () => {
-  test("marks unique and newer files in left and right directories", () => {
+  test("marks unique and newer files in left and right directories", async () => {
     const left = join(root, "left");
     const right = join(root, "right");
     mkdirSync(left);
@@ -90,7 +100,7 @@ describe("compareDirectories", () => {
     writeFileSync(join(left, "diff-size.txt"), "short");
     writeFileSync(join(right, "diff-size.txt"), "much longer content");
 
-    const cmp = compareDirectories(left, right, false);
+    const cmp = await compareDirectories(left, right, false);
     expect(cmp.leftMark.sort()).toEqual([join(left, "diff-size.txt"), join(left, "only-left.txt")].sort());
     expect(cmp.rightMark.sort()).toEqual([join(right, "diff-size.txt"), join(right, "only-right.txt")].sort());
   });

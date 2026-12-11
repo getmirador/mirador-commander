@@ -33,10 +33,16 @@ export async function startHostWithCommander() {
 
   mkdirSync(join(host.projectDir, "src"), { recursive: true });
   mkdirSync(join(host.projectDir, "docs"), { recursive: true });
+  mkdirSync(join(host.projectDir, "media"), { recursive: true });
   writeFileSync(join(host.projectDir, "README.md"), "# Sample Project\n\nWelcome to Commander.\n");
   writeFileSync(join(host.projectDir, "src", "alpha.ts"), "export const answer = 42;\n");
   writeFileSync(join(host.projectDir, "src", "beta.ts"), "export const magicNeedle = 'found-me';\n");
   writeFileSync(join(host.projectDir, "docs", "notes.txt"), "Initial notes.\n");
+  writeFileSync(join(host.projectDir, "media", "clip.mp3"), Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00]));
+  writeFileSync(
+    join(host.projectDir, "media", "index.html"),
+    '<!doctype html><html><head><style>body{margin:16px}</style></head><body><h1>TTS Samples</h1><audio controls src="clip.mp3"></audio></body></html>',
+  );
 
   await host.start();
   return { host, promptsFile, trashDir };

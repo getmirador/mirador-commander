@@ -21,6 +21,7 @@ import type {
 import { matchesPattern } from "../commander/pattern.ts";
 import { resolveQuickSearch } from "../commander/quick-search.ts";
 import { basenameOf, failureText, parentOf, sendAction } from "./bridge.ts";
+import { ContextMenu, type ContextMenuState } from "./ContextMenu.tsx";
 import {
   AskAgentDialog,
   ConflictDialog,
@@ -31,26 +32,20 @@ import {
   PropertiesDialog,
   TextPromptDialog,
 } from "./Dialogs.tsx";
-import {
-  ChatIcon,
-  CompareIcon,
-  EyeIcon,
-  HomeIcon,
-  RefreshIcon,
-  SearchIcon,
-  StarIcon,
-  SwapIcon,
-} from "./icons.tsx";
+import { FunctionKeyBar } from "./FunctionKeyBar.tsx";
 import { MultiRenameModal } from "./MultiRenameModal.tsx";
 import { hasParentRow, PaneView, visibleEntriesOf } from "./Pane.tsx";
+import { QuickViewPane } from "./QuickViewPane.tsx";
 import { SearchModal } from "./SearchModal.tsx";
+import { Toolbar } from "./Toolbar.tsx";
+import { useCommanderKeyboard } from "./useCommanderKeyboard.ts";
 import { ViewerEditorModal } from "./ViewerEditorModal.tsx";
 import viewStyles from "./view.css" with { type: "text" };
 
 const TOAST_MS = 6000;
+const FOCUS_REFRESH_COOLDOWN_MS = 1500;
 
 type ActiveDialog =
-  | { kind: "viewer"; path: string; mode: "view" | "edit" }
   | { kind: "copy"; sources: string[]; destDir: string }
   | { kind: "move"; sources: string[]; destDir: string }
   | { kind: "conflict"; operation: "copy" | "move"; sources: string[]; destDir: string; conflicts: ConflictItem[] }
@@ -68,17 +63,15 @@ type ActiveDialog =
   | { kind: "ask-agent"; paths: string[] }
   | { kind: "help" };
 
+interface ViewerOverlay {
+  path: string;
+  mode: "view" | "edit";
+}
+
 interface ToastState {
   text: string;
   failed: boolean;
   undo?: UndoAction;
-}
-
-interface ContextMenuState {
-  x: number;
-  y: number;
-  paneId: PaneId;
-  entry: FileEntry | null;
 }
 
 function activeTabOf(pane: PaneState): PaneTabState {
@@ -92,8 +85,16 @@ function CommanderApp() {
   const [panes, setPanes] = useState<Record<PaneId, PaneState> | null>(null);
   const [activePane, setActivePane] = useState<PaneId>("left");
   const [splitRatio, setSplitRatio] = useState(0.5);
+  const [quickView, setQuickView] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+
   const lastRevisionRef = useRef<number>(0);
+  const lastFsSeqRef = useRef<number>(0);
+  const lastFocusSeqRef = useRef<number>(0);
   const clientIdRef = useRef<string>(`view-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  const listSeqRef = useRef<Record<PaneId, number>>({ left: 0, right: 0 });
+  const pendingFocusPathRef = useRef<Record<PaneId, string | null>>({ left: null, right: null });
+  const lastAutoRefreshRef = useRef<number>(0);
 
   const [listings, setListings] = useState<Record<PaneId, DirectoryListing | null>>({ left: null, right: null });
   const [loadingPane, setLoadingPane] = useState<Record<PaneId, boolean>>({ left: false, right: false });
@@ -107,17 +108,19 @@ function CommanderApp() {
   const [editingPathPane, setEditingPathPane] = useState<PaneId | null>(null);
   const [quickSearch, setQuickSearch] = useState<{ paneId: PaneId; query: string } | null>(null);
   const [dialog, setDialog] = useState<ActiveDialog | null>(null);
+  const [viewerOverlay, setViewerOverlay] = useState<ViewerOverlay | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const [draggingSplit, setDraggingSplit] = useState(false);
 
   const shellRef = useRef<HTMLDivElement>(null);
-  const focusShell = () => {
-    shellRef.current?.focus({ preventScroll: true });
-  };
   const panesContainerRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const focusShell = useCallback(() => {
+    shellRef.current?.focus({ preventScroll: true });
+  }, []);
 
   const showToast = useCallback((text: string, failed = false, undo?: UndoAction) => {
     setToast({ text, failed, undo });
@@ -125,22 +128,6 @@ function CommanderApp() {
     toastTimerRef.current = setTimeout(() => setToast(null), TOAST_MS);
   }, []);
 
-  // Subscribe to Mirador host state.
-  useEffect(() => {
-    return window.mirador.onState((incoming) => {
-      setHostState(incoming);
-      const isInitial = lastRevisionRef.current === 0;
-      const isExternalChange = incoming.revision !== lastRevisionRef.current && incoming.lastSavedBy !== clientIdRef.current;
-      lastRevisionRef.current = incoming.revision;
-      if (isInitial || isExternalChange) {
-        setPanes(incoming.panes);
-        setActivePane(incoming.activePane);
-        setSplitRatio(incoming.prefs.splitRatio);
-      }
-    });
-  }, []);
-
-  // Persist pane layout to Mirador storage immediately (debounced only for continuous splitter drag).
   const persistLayout = useCallback((nextPanes: Record<PaneId, PaneState>, nextActive: PaneId, nextRatio?: number, debounceMs = 0) => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     const sendSave = () => {
@@ -156,20 +143,9 @@ function CommanderApp() {
     else sendSave();
   }, []);
 
-  const activatePane = useCallback(
-    (paneId: PaneId) => {
-      if (activePane !== paneId) {
-        setQuickSearch(null);
-        setActivePane(paneId);
-        if (panes) persistLayout(panes, paneId);
-      }
-      focusShell();
-    },
-    [activePane, panes, persistLayout],
-  );
-
   const refreshPane = useCallback(async (paneId: PaneId, tab: PaneTabState) => {
     if (tab.virtualSearch) return;
+    const reqId = ++listSeqRef.current[paneId];
     setLoadingPane((prev) => ({ ...prev, [paneId]: true }));
     try {
       const listing = await sendAction<DirectoryListing>({
@@ -179,19 +155,101 @@ function CommanderApp() {
         sortField: tab.sortField,
         sortDir: tab.sortDir,
       });
+      if (listSeqRef.current[paneId] !== reqId) return;
       setListings((prev) => ({ ...prev, [paneId]: listing }));
+
+      // Prune stale selections that no longer exist on disk.
+      const existingPaths = new Set(listing.entries.map((e) => e.path));
+      setSelections((prev) => {
+        const cur = prev[paneId];
+        if (cur.size === 0) return prev;
+        let changed = false;
+        const next = new Set<string>();
+        for (const p of cur) {
+          if (existingPaths.has(p)) next.add(p);
+          else changed = true;
+        }
+        return changed ? { ...prev, [paneId]: next } : prev;
+      });
+
+      // Focus pending target (e.g. exited subfolder on Backspace or file passed to commander_open).
+      const pending = pendingFocusPathRef.current[paneId];
+      if (pending) {
+        const matchIdx = listing.entries.findIndex((e) => e.path === pending);
+        if (matchIdx !== -1) {
+          const offset = listing.parentPath ? 1 : 0;
+          setCursors((prev) => ({ ...prev, [paneId]: matchIdx + offset }));
+        }
+        pendingFocusPathRef.current[paneId] = null;
+      }
     } catch (err) {
+      if (listSeqRef.current[paneId] !== reqId) return;
       setListings((prev) => ({
         ...prev,
         [paneId]: { path: tab.path, parentPath: parentOf(tab.path), archive: null, entries: [], error: failureText(err) },
       }));
     } finally {
-      setLoadingPane((prev) => ({ ...prev, [paneId]: false }));
+      if (listSeqRef.current[paneId] === reqId) {
+        setLoadingPane((prev) => ({ ...prev, [paneId]: false }));
+      }
     }
   }, []);
 
   const leftTab = panes ? activeTabOf(panes.left) : null;
   const rightTab = panes ? activeTabOf(panes.right) : null;
+
+  const refreshBoth = useCallback(() => {
+    if (leftTab) void refreshPane("left", leftTab);
+    if (rightTab) void refreshPane("right", rightTab);
+  }, [leftTab, rightTab, refreshPane]);
+
+  const refreshBothRef = useRef(refreshBoth);
+  refreshBothRef.current = refreshBoth;
+
+  // Subscribe to Mirador host state.
+  useEffect(() => {
+    return window.mirador.onState((incoming) => {
+      setHostState(incoming);
+      const isInitial = lastRevisionRef.current === 0;
+      const isExternalChange = incoming.revision !== lastRevisionRef.current && incoming.lastSavedBy !== clientIdRef.current;
+      lastRevisionRef.current = incoming.revision;
+
+      if (incoming.pendingFocus && incoming.pendingFocus.seq !== lastFocusSeqRef.current) {
+        lastFocusSeqRef.current = incoming.pendingFocus.seq;
+        pendingFocusPathRef.current[incoming.pendingFocus.pane] = incoming.pendingFocus.path;
+      }
+
+      if (isInitial || isExternalChange) {
+        setPanes(incoming.panes);
+        setActivePane(incoming.activePane);
+        setSplitRatio(incoming.prefs.splitRatio);
+      }
+
+      if (!isInitial && incoming.fsChangeSeq !== lastFsSeqRef.current) {
+        lastFsSeqRef.current = incoming.fsChangeSeq;
+        refreshBothRef.current();
+      } else if (isInitial) {
+        lastFsSeqRef.current = incoming.fsChangeSeq;
+      }
+    });
+  }, []);
+
+  // Auto-refresh on window focus / tab becoming visible (throttled).
+  useEffect(() => {
+    const maybeRefresh = () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastAutoRefreshRef.current < FOCUS_REFRESH_COOLDOWN_MS) return;
+      lastAutoRefreshRef.current = now;
+      refreshBothRef.current();
+    };
+    window.addEventListener("focus", maybeRefresh);
+    document.addEventListener("visibilitychange", maybeRefresh);
+    return () => {
+      window.removeEventListener("focus", maybeRefresh);
+      document.removeEventListener("visibilitychange", maybeRefresh);
+    };
+  }, []);
 
   useEffect(() => {
     if (leftTab) void refreshPane("left", leftTab);
@@ -201,11 +259,6 @@ function CommanderApp() {
     if (rightTab) void refreshPane("right", rightTab);
   }, [rightTab?.path, rightTab?.showHidden, rightTab?.sortField, rightTab?.sortDir, rightTab?.virtualSearch]);
 
-  const refreshBoth = useCallback(() => {
-    if (leftTab) void refreshPane("left", leftTab);
-    if (rightTab) void refreshPane("right", rightTab);
-  }, [leftTab, rightTab, refreshPane]);
-
   const visibleLeft = useMemo(
     () => (leftTab ? visibleEntriesOf(listings.left, leftTab, filters.left.text) : []),
     [listings.left, leftTab, filters.left.text],
@@ -214,6 +267,18 @@ function CommanderApp() {
     () => (rightTab ? visibleEntriesOf(listings.right, rightTab, filters.right.text) : []),
     [listings.right, rightTab, filters.right.text],
   );
+
+  // Clamp cursors whenever visible row counts shrink (filtering, deleting, external refresh).
+  useEffect(() => {
+    const leftMax = Math.max(0, visibleLeft.length + (leftTab && hasParentRow(listings.left, leftTab) ? 1 : 0) - 1);
+    const rightMax = Math.max(0, visibleRight.length + (rightTab && hasParentRow(listings.right, rightTab) ? 1 : 0) - 1);
+    setCursors((prev) => {
+      const nextLeft = Math.min(prev.left, leftMax);
+      const nextRight = Math.min(prev.right, rightMax);
+      if (nextLeft === prev.left && nextRight === prev.right) return prev;
+      return { left: nextLeft, right: nextRight };
+    });
+  }, [visibleLeft.length, visibleRight.length, listings.left?.parentPath, listings.right?.parentPath, leftTab?.virtualSearch, rightTab?.virtualSearch]);
 
   const visibleFor = (paneId: PaneId) => (paneId === "left" ? visibleLeft : visibleRight);
   const tabFor = (paneId: PaneId) => (paneId === "left" ? leftTab : rightTab);
@@ -231,9 +296,10 @@ function CommanderApp() {
     return entries[idx] ?? null;
   };
 
-  /** Returns explicitly marked paths in `paneId`, or falls back to the focused cursor item. */
+  /** Returns explicitly marked *visible* paths in `paneId`, or falls back to the focused cursor item. */
   const targetPathsOf = (paneId: PaneId): string[] => {
-    const marked = [...selections[paneId]];
+    const visibleSet = new Set(visibleFor(paneId).map((e) => e.path));
+    const marked = [...selections[paneId]].filter((p) => visibleSet.has(p));
     if (marked.length > 0) return marked;
     const entry = cursorEntryOf(paneId);
     return entry ? [entry.path] : [];
@@ -243,6 +309,8 @@ function CommanderApp() {
   useEffect(() => {
     if (!leftTab || !rightTab) return;
     const cursorEntry = cursorEntryOf(activePane);
+    const visibleSet = new Set(visibleFor(activePane).map((e) => e.path));
+    const activeSelected = [...selections[activePane]].filter((p) => visibleSet.has(p));
     const timer = setTimeout(() => {
       void sendAction({
         kind: "record-selection",
@@ -250,13 +318,25 @@ function CommanderApp() {
           activePane,
           leftPath: leftTab.path,
           rightPath: rightTab.path,
-          selectedPaths: [...selections[activePane]],
+          selectedPaths: activeSelected,
           cursorPath: cursorEntry?.path ?? null,
         },
       }).catch(() => {});
     }, 150);
     return () => clearTimeout(timer);
-  }, [activePane, leftTab?.path, rightTab?.path, selections, cursors, listings]);
+  }, [activePane, leftTab?.path, rightTab?.path, selections, cursors, listings, filters]);
+
+  const activatePane = useCallback(
+    (paneId: PaneId) => {
+      if (activePane !== paneId) {
+        setQuickSearch(null);
+        setActivePane(paneId);
+        if (panes) persistLayout(panes, paneId);
+      }
+      focusShell();
+    },
+    [activePane, panes, persistLayout, focusShell],
+  );
 
   const updatePanes = useCallback(
     (updater: (prev: Record<PaneId, PaneState>) => Record<PaneId, PaneState>, nextActive?: PaneId) => {
@@ -290,8 +370,9 @@ function CommanderApp() {
   );
 
   const navigatePane = useCallback(
-    (paneId: PaneId, nextPath: string) => {
+    (paneId: PaneId, nextPath: string, focusChildPath?: string) => {
       setQuickSearch(null);
+      pendingFocusPathRef.current[paneId] = focusChildPath ?? null;
       setSelections((prev) => ({ ...prev, [paneId]: new Set() }));
       setCursors((prev) => ({ ...prev, [paneId]: 0 }));
       setFilters((prev) => ({ ...prev, [paneId]: { open: false, text: "" } }));
@@ -336,8 +417,13 @@ function CommanderApp() {
   };
 
   const goUp = (paneId: PaneId) => {
-    const parent = listings[paneId]?.parentPath;
-    if (parent) navigatePane(paneId, parent);
+    const listing = listings[paneId];
+    const parent = listing?.parentPath;
+    if (!parent) return;
+    // Remember the exited folder (or exited archive) so the cursor lands on it in the parent folder.
+    const currentPath = listing.path;
+    const exitedTarget = listing.archive && !listing.archive.innerPath ? listing.archive.archivePath : currentPath;
+    navigatePane(paneId, parent, exitedTarget);
   };
 
   const newTab = (paneId: PaneId, customTab?: Partial<PaneTabState>) => {
@@ -353,10 +439,7 @@ function CommanderApp() {
         virtualSearch: undefined,
         ...customTab,
       };
-      return {
-        ...prev,
-        [paneId]: { tabs: [...pane.tabs, created], activeTabId: id },
-      };
+      return { ...prev, [paneId]: { tabs: [...pane.tabs, created], activeTabId: id } };
     });
   };
 
@@ -376,6 +459,15 @@ function CommanderApp() {
     setSelections((prev) => ({ ...prev, [paneId]: new Set() }));
     setCursors((prev) => ({ ...prev, [paneId]: 0 }));
     updatePanes((prev) => ({ ...prev, [paneId]: { ...prev[paneId], activeTabId: tabId } }));
+  };
+
+  const cycleTab = (paneId: PaneId, delta: -1 | 1) => {
+    if (!panes) return;
+    const pane = panes[paneId];
+    if (pane.tabs.length <= 1) return;
+    const idx = pane.tabs.findIndex((t) => t.id === pane.activeTabId);
+    const nextIdx = (idx + delta + pane.tabs.length) % pane.tabs.length;
+    selectTab(paneId, pane.tabs[nextIdx]!.id);
   };
 
   const toggleSort = (paneId: PaneId, field: SortField) => {
@@ -410,8 +502,15 @@ function CommanderApp() {
     } else if (entry.isArchive) {
       navigatePane(paneId, `${entry.path}::`);
     } else {
-      setDialog({ kind: "viewer", path: entry.path, mode: "view" });
+      setViewerOverlay({ path: entry.path, mode: "view" });
     }
+  };
+
+  const openInOppositePane = (entry: FileEntry) => {
+    const targetPane = oppositeOf(activePane);
+    if (quickView) setQuickView(false);
+    if (entry.isDir) navigatePane(targetPane, entry.path);
+    else if (entry.isArchive) navigatePane(targetPane, `${entry.path}::`);
   };
 
   const toggleSelectRow = (paneId: PaneId, path: string, rowIndex: number, range = false) => {
@@ -438,7 +537,12 @@ function CommanderApp() {
     });
   };
 
-  // File operation handlers.
+  const defaultDestDir = () => {
+    const otherTab = tabFor(oppositeOf(activePane));
+    if (otherTab && !otherTab.virtualSearch && !otherTab.path.includes("::")) return otherTab.path;
+    return tabFor(activePane)?.path ?? "";
+  };
+
   const executeTransfer = async (operation: "copy" | "move", sources: string[], destDir: string, policy: ConflictPolicy) => {
     try {
       const result = await sendAction<TransferResult>({ kind: operation, sources, destDir, policy });
@@ -457,19 +561,17 @@ function CommanderApp() {
     }
   };
 
-  const triggerCopyOrMove = (operation: "copy" | "move") => {
-    const sources = targetPathsOf(activePane);
-    const otherTab = tabFor(oppositeOf(activePane));
+  const triggerCopyOrMove = (operation: "copy" | "move", explicitSources?: string[]) => {
+    const sources = explicitSources ?? targetPathsOf(activePane);
     if (sources.length === 0) {
       showToast(`Select a file or folder to ${operation}.`, true);
       return;
     }
-    const destDir = otherTab && !otherTab.virtualSearch && !otherTab.path.includes("::") ? otherTab.path : (tabFor(activePane)?.path ?? "");
-    setDialog({ kind: operation, sources, destDir });
+    setDialog({ kind: operation, sources, destDir: defaultDestDir() });
   };
 
-  const triggerDelete = (permanent: boolean) => {
-    const paths = targetPathsOf(activePane);
+  const triggerDelete = (permanent: boolean, explicitPaths?: string[]) => {
+    const paths = explicitPaths ?? targetPathsOf(activePane);
     if (paths.length === 0) {
       showToast("Select a file or folder to delete.", true);
       return;
@@ -513,6 +615,7 @@ function CommanderApp() {
       showToast("Open two folders to compare directories.", true);
       return;
     }
+    if (quickView) setQuickView(false);
     try {
       const res = await sendAction<CompareDirsResult>({
         kind: "compare-dirs",
@@ -527,30 +630,31 @@ function CommanderApp() {
     }
   };
 
-  const triggerPack = () => {
-    const sources = targetPathsOf(activePane);
+  const triggerPack = (explicitSources?: string[]) => {
+    const sources = explicitSources ?? targetPathsOf(activePane);
     if (sources.length === 0) {
       showToast("Select files or folders to pack.", true);
       return;
     }
-    const otherTab = tabFor(oppositeOf(activePane));
-    const destDir = otherTab && !otherTab.virtualSearch && !otherTab.path.includes("::") ? otherTab.path : (tabFor(activePane)?.path ?? "");
-    setDialog({ kind: "pack", sources, destDir });
+    setDialog({ kind: "pack", sources, destDir: defaultDestDir() });
   };
 
-  const triggerUnpack = () => {
-    const entry = cursorEntryOf(activePane);
-    if (!entry || !entry.isArchive) {
+  const triggerUnpack = (explicitArchivePath?: string) => {
+    const archivePath = explicitArchivePath ?? (() => {
+      const entry = cursorEntryOf(activePane);
+      return entry?.isArchive ? entry.path : null;
+    })();
+    if (!archivePath) {
       showToast("Move cursor onto a .zip or .tar archive to unpack.", true);
       return;
     }
     const otherTab = tabFor(oppositeOf(activePane));
-    const destDir = otherTab && !otherTab.virtualSearch && !otherTab.path.includes("::") ? otherTab.path : parentOf(entry.path) ?? "";
-    setDialog({ kind: "unpack", archivePath: entry.path, destDir });
+    const destDir = otherTab && !otherTab.virtualSearch && !otherTab.path.includes("::") ? otherTab.path : (parentOf(archivePath) ?? "");
+    setDialog({ kind: "unpack", archivePath, destDir });
   };
 
-  const triggerMultiRename = () => {
-    const paths = targetPathsOf(activePane).filter((p) => !p.includes("::"));
+  const triggerMultiRename = (explicitPaths?: string[]) => {
+    const paths = (explicitPaths ?? targetPathsOf(activePane)).filter((p) => !p.includes("::"));
     if (paths.length === 0) {
       showToast("Select one or more filesystem items for Multi-Rename.", true);
       return;
@@ -558,8 +662,21 @@ function CommanderApp() {
     setDialog({ kind: "multi-rename", paths });
   };
 
-  const addSelectedToComposer = async () => {
-    const paths = targetPathsOf(activePane);
+  const copyPathsToClipboard = async (paths: string[]) => {
+    if (paths.length === 0) {
+      showToast("Select a file or folder first.", true);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(paths.join("\n"));
+      showToast(`Copied ${paths.length} path${paths.length === 1 ? "" : "s"}`);
+    } catch {
+      showToast("Could not access clipboard", true);
+    }
+  };
+
+  const addSelectedToComposer = async (explicitPaths?: string[]) => {
+    const paths = explicitPaths ?? targetPathsOf(activePane);
     if (paths.length === 0) {
       showToast("Select a file or folder first.", true);
       return;
@@ -572,13 +689,21 @@ function CommanderApp() {
     }
   };
 
-  const openAskAgent = () => {
-    const paths = targetPathsOf(activePane);
+  const openAskAgent = (explicitPaths?: string[]) => {
+    const paths = explicitPaths ?? targetPathsOf(activePane);
     if (paths.length === 0) {
       showToast("Select a file or folder first.", true);
       return;
     }
     setDialog({ kind: "ask-agent", paths });
+  };
+
+  const openExternal = (path: string, how: "open" | "reveal" | "editor") => {
+    void sendAction({ kind: "open-external", path, how })
+      .then(() => {
+        if (how === "open") showToast(`Opened ${basenameOf(path)} in OS`);
+      })
+      .catch((err) => showToast(failureText(err), true));
   };
 
   // Drag vertical splitter.
@@ -601,14 +726,6 @@ function CommanderApp() {
       window.removeEventListener("mouseup", onUp);
     };
   }, [draggingSplit, panes, activePane, splitRatio, persistLayout]);
-
-  // Dismiss context menu on click outside.
-  useEffect(() => {
-    if (!contextMenu) return;
-    const dismiss = () => setContextMenu(null);
-    window.addEventListener("click", dismiss);
-    return () => window.removeEventListener("click", dismiss);
-  }, [contextMenu]);
 
   const applyQuickSearch = useCallback(
     (paneId: PaneId, nextQuery: string, step: -1 | 0 | 1 = 0) => {
@@ -641,458 +758,190 @@ function CommanderApp() {
     };
   };
 
-  // Global Total Commander keyboard handler.
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (dialog || editingPathPane) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
-      if (!panes) return;
+  const activeTab = activePane === "left" ? leftTab : rightTab;
+  const searchRootForActive = activeTab
+    ? activeTab.virtualSearch
+      ? (hostState?.workspaceFolder ?? hostState?.homeDir ?? "/")
+      : activeTab.path.split("::")[0]!
+    : "/";
 
-      const tab = tabFor(activePane);
-      if (!tab) return;
-      const entries = visibleFor(activePane);
-      const showParent = hasParentRow(listings[activePane], tab);
-      const totalRows = entries.length + (showParent ? 1 : 0);
-      const currentIdx = cursors[activePane];
-      const currentEntry = cursorEntryOf(activePane);
-      const mod = e.ctrlKey || e.metaKey;
+  useCommanderKeyboard({
+    disabled: Boolean(dialog || viewerOverlay || editingPathPane || contextMenu),
+    panes,
+    activePane,
+    activeTab,
+    entries: visibleFor(activePane),
+    listing: listings[activePane],
+    cursorIndex: cursors[activePane],
+    cursorEntry: cursorEntryOf(activePane),
+    quickSearch,
+    dirSizes,
+    activatePane,
+    setCursor: (paneId, nextIdx) => setCursors((prev) => ({ ...prev, [paneId]: nextIdx })),
+    toggleSelectRow,
+    selectAll: (paneId) =>
+      setSelections((prev) => ({ ...prev, [paneId]: new Set(visibleFor(paneId).map((e) => e.path)) })),
+    invertSelection: (paneId) =>
+      setSelections((prev) => {
+        const cur = prev[paneId];
+        const next = new Set<string>();
+        for (const entry of visibleFor(paneId)) {
+          if (!cur.has(entry.path)) next.add(entry.path);
+        }
+        return { ...prev, [paneId]: next };
+      }),
+    setQuickSearch,
+    applyQuickSearch,
+    goUp,
+    goBack,
+    goForward,
+    openEntry,
+    openInOppositePane,
+    measureDirSize: (path) => {
+      void sendAction<{ size: number }>({ kind: "dir-size", path })
+        .then((res) => setDirSizes((prev) => ({ ...prev, [path]: res.size })))
+        .catch(() => {});
+    },
+    openProperties: (path) => setDialog({ kind: "properties", path }),
+    openHelp: () => setDialog({ kind: "help" }),
+    triggerCompare: () => void triggerCompare(),
+    openRename: (entry) => setDialog({ kind: "rename", entry }),
+    openViewer: (path, mode) => setViewerOverlay({ path, mode }),
+    openMkfile: (parentDir) => setDialog({ kind: "mkfile", parentDir }),
+    openMkdir: (parentDir) => setDialog({ kind: "mkdir", parentDir }),
+    triggerCopyOrMove: (op) => triggerCopyOrMove(op),
+    triggerDelete: (perm) => triggerDelete(perm),
+    triggerPack: () => triggerPack(),
+    triggerUnpack: () => triggerUnpack(),
+    openSearch: (rootPath) => setDialog({ kind: "search", rootPath }),
+    openSelectPattern: (mode) => setDialog({ kind: "select-pattern", mode }),
+    openFilter: (paneId) => setFilters((prev) => ({ ...prev, [paneId]: { ...prev[paneId], open: true } })),
+    mirrorPane,
+    swapPanes,
+    triggerMultiRename: () => triggerMultiRename(),
+    openHotlist: () => setDialog({ kind: "hotlist" }),
+    toggleHidden,
+    toggleQuickView: () => setQuickView((prev) => !prev),
+    refreshBoth,
+    editPath: (paneId) => setEditingPathPane(paneId),
+    newTab: (paneId) => newTab(paneId),
+    closeActiveTab: (paneId) => {
+      const tab = tabFor(paneId);
+      if (panes && tab && panes[paneId].tabs.length > 1) closeTab(paneId, tab.id);
+    },
+    cycleTab,
+    copySelectedPaths: () => void copyPathsToClipboard(targetPathsOf(activePane)),
+  });
 
-      // Active Quick Search (type-to-jump) intercepts Escape, Backspace, ↑/↓ cycling, Enter, and printable chars.
-      if (quickSearch && quickSearch.paneId === activePane) {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          setQuickSearch(null);
-          return;
-        }
-        if (e.key === "Backspace" && !mod && !e.altKey) {
-          e.preventDefault();
-          const trimmed = quickSearch.query.slice(0, -1);
-          if (!trimmed) setQuickSearch(null);
-          else applyQuickSearch(activePane, trimmed, 0);
-          return;
-        }
-        if (e.key === "ArrowDown" && !mod && !e.altKey && !e.shiftKey) {
-          e.preventDefault();
-          applyQuickSearch(activePane, quickSearch.query, 1);
-          return;
-        }
-        if (e.key === "ArrowUp" && !mod && !e.altKey && !e.shiftKey) {
-          e.preventDefault();
-          applyQuickSearch(activePane, quickSearch.query, -1);
-          return;
-        }
-        if (e.key === "Enter" && !e.altKey && !mod) {
-          e.preventDefault();
-          setQuickSearch(null);
-          if (showParent && currentIdx === 0) goUp(activePane);
-          else if (currentEntry) openEntry(activePane, currentEntry);
-          return;
-        }
-        if (e.key.length === 1 && !mod && !e.altKey) {
-          e.preventDefault();
-          applyQuickSearch(activePane, quickSearch.query + e.key, 0);
-          return;
-        }
-      }
-
-      if (e.key === "Tab") {
-        e.preventDefault();
-        activatePane(oppositeOf(activePane));
-        return;
-      }
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        const nextIdx = Math.min(Math.max(0, totalRows - 1), currentIdx + 1);
-        if (e.shiftKey && currentEntry) toggleSelectRow(activePane, currentEntry.path, currentIdx, false);
-        setCursors((prev) => ({ ...prev, [activePane]: nextIdx }));
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        const nextIdx = Math.max(0, currentIdx - 1);
-        if (e.shiftKey && currentEntry) toggleSelectRow(activePane, currentEntry.path, currentIdx, false);
-        setCursors((prev) => ({ ...prev, [activePane]: nextIdx }));
-        return;
-      }
-      if (e.key === "Home") {
-        e.preventDefault();
-        setCursors((prev) => ({ ...prev, [activePane]: 0 }));
-        return;
-      }
-      if (e.key === "End") {
-        e.preventDefault();
-        setCursors((prev) => ({ ...prev, [activePane]: Math.max(0, totalRows - 1) }));
-        return;
-      }
-      if (e.key === "PageDown") {
-        e.preventDefault();
-        setCursors((prev) => ({ ...prev, [activePane]: Math.min(Math.max(0, totalRows - 1), currentIdx + 15) }));
-        return;
-      }
-      if (e.key === "PageUp") {
-        e.preventDefault();
-        setCursors((prev) => ({ ...prev, [activePane]: Math.max(0, currentIdx - 15) }));
-        return;
-      }
-      if (e.key === "Enter" && e.altKey) {
-        e.preventDefault();
-        if (currentEntry && !currentEntry.path.includes("::")) {
-          setDialog({ kind: "properties", path: currentEntry.path });
-        }
-        return;
-      }
-      if (e.key === "Enter") {
-        e.preventDefault();
-        if (showParent && currentIdx === 0) goUp(activePane);
-        else if (currentEntry) openEntry(activePane, currentEntry);
-        return;
-      }
-      if (e.key === "Backspace") {
-        e.preventDefault();
-        goUp(activePane);
-        return;
-      }
-      if (e.key === " " || e.key === "Insert") {
-        e.preventDefault();
-        if (currentEntry) {
-          toggleSelectRow(activePane, currentEntry.path, currentIdx, false);
-          if (e.key === " " && currentEntry.isDir && !currentEntry.path.includes("::") && dirSizes[currentEntry.path] === undefined) {
-            void sendAction<{ size: number }>({ kind: "dir-size", path: currentEntry.path })
-              .then((res) => setDirSizes((prev) => ({ ...prev, [currentEntry.path]: res.size })))
-              .catch(() => {});
-          }
-          setCursors((prev) => ({ ...prev, [activePane]: Math.min(Math.max(0, totalRows - 1), currentIdx + 1) }));
-        }
-        return;
-      }
-      if (e.key === "ArrowLeft" && e.altKey) {
-        e.preventDefault();
-        goBack(activePane);
-        return;
-      }
-      if (e.key === "ArrowRight" && e.altKey) {
-        e.preventDefault();
-        goForward(activePane);
-        return;
-      }
-
-      // Function keys (classic Total Commander!)
-      if (e.key === "F1" || e.key === "?") {
-        e.preventDefault();
-        setDialog({ kind: "help" });
-        return;
-      }
-      if (e.key === "F2" && e.shiftKey) {
-        e.preventDefault();
-        void triggerCompare();
-        return;
-      }
-      if (e.key === "F2") {
-        e.preventDefault();
-        if (currentEntry && !currentEntry.path.includes("::")) setDialog({ kind: "rename", entry: currentEntry });
-        return;
-      }
-      if (e.key === "F3") {
-        e.preventDefault();
-        if (currentEntry && !currentEntry.isDir) setDialog({ kind: "viewer", path: currentEntry.path, mode: "view" });
-        return;
-      }
-      if (e.key === "F4" && e.shiftKey) {
-        e.preventDefault();
-        if (!tab.virtualSearch && !tab.path.includes("::")) setDialog({ kind: "mkfile", parentDir: tab.path });
-        return;
-      }
-      if (e.key === "F4") {
-        e.preventDefault();
-        if (currentEntry && !currentEntry.isDir && !currentEntry.path.includes("::")) {
-          setDialog({ kind: "viewer", path: currentEntry.path, mode: "edit" });
-        }
-        return;
-      }
-      if (e.key === "F5" && e.altKey) {
-        e.preventDefault();
-        triggerPack();
-        return;
-      }
-      if (e.key === "F5") {
-        e.preventDefault();
-        triggerCopyOrMove("copy");
-        return;
-      }
-      if (e.key === "F6" && e.shiftKey) {
-        e.preventDefault();
-        if (currentEntry && !currentEntry.path.includes("::")) setDialog({ kind: "rename", entry: currentEntry });
-        return;
-      }
-      if (e.key === "F6") {
-        e.preventDefault();
-        triggerCopyOrMove("move");
-        return;
-      }
-      if (e.key === "F7" && e.altKey) {
-        e.preventDefault();
-        if (!tab.virtualSearch && !tab.path.includes("::")) setDialog({ kind: "search", rootPath: tab.path });
-        return;
-      }
-      if (e.key === "F7") {
-        e.preventDefault();
-        if (!tab.virtualSearch && !tab.path.includes("::")) setDialog({ kind: "mkdir", parentDir: tab.path });
-        return;
-      }
-      if (e.key === "F8" || e.key === "Delete") {
-        e.preventDefault();
-        triggerDelete(e.shiftKey);
-        return;
-      }
-      if (e.key === "F9" && e.altKey) {
-        e.preventDefault();
-        triggerUnpack();
-        return;
-      }
-
-      // Pattern selection (+, -, *)
-      if (e.key === "+" && !mod) {
-        e.preventDefault();
-        setDialog({ kind: "select-pattern", mode: "select" });
-        return;
-      }
-      if (e.key === "-" && !mod) {
-        e.preventDefault();
-        setDialog({ kind: "select-pattern", mode: "unselect" });
-        return;
-      }
-      if (e.key === "*" && !mod) {
-        e.preventDefault();
-        setSelections((prev) => {
-          const cur = prev[activePane];
-          const next = new Set<string>();
-          for (const entry of entries) {
-            if (!cur.has(entry.path)) next.add(entry.path);
-          }
-          return { ...prev, [activePane]: next };
-        });
-        return;
-      }
-      if (e.key === "/" && !mod) {
-        e.preventDefault();
-        setFilters((prev) => ({ ...prev, [activePane]: { ...prev[activePane], open: true } }));
-        return;
-      }
-      if (e.altKey && e.key === "=") {
-        e.preventDefault();
-        mirrorPane();
-        return;
-      }
-
-      // Ctrl/Cmd shortcuts
-      if (mod) {
-        const lower = e.key.toLowerCase();
-        if (lower === "a") {
-          e.preventDefault();
-          setSelections((prev) => ({ ...prev, [activePane]: new Set(entries.map((entry) => entry.path)) }));
-        } else if (lower === "u") {
-          e.preventDefault();
-          swapPanes();
-        } else if (lower === "m") {
-          e.preventDefault();
-          triggerMultiRename();
-        } else if (lower === "d") {
-          e.preventDefault();
-          setDialog({ kind: "hotlist" });
-        } else if (lower === "h") {
-          e.preventDefault();
-          toggleHidden();
-        } else if (lower === "r") {
-          e.preventDefault();
-          refreshBoth();
-        } else if (lower === "l") {
-          e.preventDefault();
-          setEditingPathPane(activePane);
-        } else if (lower === "s") {
-          e.preventDefault();
-          setFilters((prev) => ({ ...prev, [activePane]: { ...prev[activePane], open: true } }));
-        } else if (lower === "t") {
-          e.preventDefault();
-          newTab(activePane);
-        } else if (lower === "w") {
-          e.preventDefault();
-          if (panes[activePane].tabs.length > 1) closeTab(activePane, tab.id);
-        } else if (e.key === ".") {
-          e.preventDefault();
-          mirrorPane();
-        }
-        return;
-      }
-
-      // Start Quick Search (type-to-jump) when typing any regular character directly in the file list.
-      if (!mod && !e.altKey && e.key.length === 1 && ![" ", "+", "-", "*", "/", "?"].includes(e.key)) {
-        e.preventDefault();
-        applyQuickSearch(activePane, e.key, 0);
-      }
-    };
-
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dialog, editingPathPane, quickSearch, panes, activePane, listings, cursors, selections, filters, dirSizes, refreshBoth, applyQuickSearch, activatePane]);
-
-  if (!hostState || !panes || !leftTab || !rightTab) {
+  if (!hostState || !panes || !leftTab || !rightTab || !activeTab) {
     return <div className="pane-empty">Loading Commander…</div>;
   }
 
-  const activeTab = activePane === "left" ? leftTab : rightTab;
   const inWorkspaceTab = hostState.place === "tab";
+  const quickViewSide: PaneId | null = quickView ? oppositeOf(activePane) : null;
+
+  const renderPane = (side: PaneId) => {
+    if (quickViewSide === side) {
+      return (
+        <QuickViewPane
+          entry={cursorEntryOf(activePane)}
+          onOpenFull={(path) => setViewerOverlay({ path, mode: "view" })}
+          onOpenExternal={(path) => openExternal(path, "open")}
+          onClose={() => {
+            setQuickView(false);
+            focusShell();
+          }}
+        />
+      );
+    }
+    const tab = side === "left" ? leftTab : rightTab;
+    return (
+      <PaneView
+        paneId={side}
+        active={activePane === side}
+        pane={panes[side]}
+        tab={tab}
+        listing={listings[side]}
+        loading={loadingPane[side]}
+        selected={selections[side]}
+        cursorIndex={cursors[side]}
+        dirSizes={dirSizes}
+        filterOpen={filters[side].open}
+        filterText={filters[side].text}
+        editingPath={editingPathPane === side}
+        quickSearch={quickSearchDisplayFor(side)}
+        onActivate={() => activatePane(side)}
+        onNavigate={(p) => navigatePane(side, p)}
+        onBack={() => goBack(side)}
+        onForward={() => goForward(side)}
+        onUp={() => goUp(side)}
+        onSelectTab={(id) => selectTab(side, id)}
+        onNewTab={() => newTab(side)}
+        onCloseTab={(id) => closeTab(side, id)}
+        onSort={(f) => toggleSort(side, f)}
+        onCursorChange={(idx) => {
+          setQuickSearch(null);
+          setCursors((prev) => ({ ...prev, [side]: idx }));
+        }}
+        onToggleSelect={(path, idx, range) => toggleSelectRow(side, path, idx, range)}
+        onOpenEntry={(entry) => openEntry(side, entry)}
+        onFilterToggle={(open) => setFilters((prev) => ({ ...prev, [side]: { ...prev[side], open } }))}
+        onFilterChange={(text) => setFilters((prev) => ({ ...prev, [side]: { ...prev[side], text } }))}
+        onEditingPathChange={(ed) => setEditingPathPane(ed ? side : null)}
+        onQuickSearchStep={(step) => quickSearch && applyQuickSearch(side, quickSearch.query, step)}
+        onQuickSearchClose={() => setQuickSearch(null)}
+        onDropEntries={(_src, paths, targetDir, copyMode) => void executeTransfer(copyMode ? "copy" : "move", paths, targetDir, "ask")}
+        onContextMenu={(e, entry) => {
+          e.preventDefault();
+          setActivePane(side);
+          setContextMenu({ x: e.clientX, y: e.clientY, paneId: side, entry });
+        }}
+        onReturnFocus={focusShell}
+      />
+    );
+  };
+
+  const contextMenuTargets = (() => {
+    if (!contextMenu?.entry) return [];
+    const { paneId, entry } = contextMenu;
+    const visibleSet = new Set(visibleFor(paneId).map((e) => e.path));
+    if (selections[paneId].has(entry.path)) {
+      const marked = [...selections[paneId]].filter((p) => visibleSet.has(p));
+      if (marked.length > 0) return marked;
+    }
+    return [entry.path];
+  })();
 
   return (
     <div ref={shellRef} className="commander-shell" tabIndex={-1}>
-      {/* Top Toolbar */}
-      <header className="toolbar">
-        <div className="toolbar-group">
-          <button
-            type="button"
-            className="tool-btn"
-            title={`Go to Home (${hostState.homeDir})`}
-            onClick={() => navigatePane(activePane, hostState.homeDir)}
-          >
-            <HomeIcon />
-            <span>Home</span>
-          </button>
-          {hostState.workspaceFolder && (
-            <button
-              type="button"
-              className="tool-btn"
-              title={`Go to workspace (${hostState.workspaceFolder})`}
-              onClick={() => navigatePane(activePane, hostState.workspaceFolder!)}
-            >
-              <span>Workspace</span>
-            </button>
-          )}
-          <button type="button" className="tool-btn" title="Go to root (/)" onClick={() => navigatePane(activePane, "/")}>
-            <span>/</span>
-          </button>
-          {hostState.workspaces.length > 0 && (
-            <select
-              className="workspace-select"
-              aria-label="Jump to Mirador workspace"
-              value=""
-              onChange={(e) => {
-                if (e.target.value) navigatePane(activePane, e.target.value);
-              }}
-            >
-              <option value="">Workspaces…</option>
-              {hostState.workspaces.map((ws) => (
-                <option key={ws.id} value={ws.folder}>
-                  {ws.name}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
+      <Toolbar
+        hostState={hostState}
+        activeTab={activeTab}
+        quickView={quickView}
+        fullscreen={fullscreen}
+        onNavigate={(p) => navigatePane(activePane, p)}
+        onOpenHotlist={() => setDialog({ kind: "hotlist" })}
+        onSwapPanes={swapPanes}
+        onCompare={() => void triggerCompare()}
+        onOpenSearch={() => setDialog({ kind: "search", rootPath: searchRootForActive })}
+        onMultiRename={() => triggerMultiRename()}
+        onToggleHidden={toggleHidden}
+        onToggleQuickView={() => setQuickView((prev) => !prev)}
+        onRefresh={refreshBoth}
+        onAddToComposer={() => void addSelectedToComposer()}
+        onAskAgent={() => openAskAgent()}
+        onToggleFullscreen={() => {
+          const next = !fullscreen;
+          setFullscreen(next);
+          window.mirador.setFullscreen?.(next);
+        }}
+        onOpenHelp={() => setDialog({ kind: "help" })}
+        onReturnFocus={focusShell}
+      />
 
-        <div className="toolbar-sep" />
-
-        <div className="toolbar-group">
-          <button type="button" className="tool-btn" title="Directory Hotlist (Ctrl+D)" onClick={() => setDialog({ kind: "hotlist" })}>
-            <StarIcon />
-            <span>Hotlist</span>
-          </button>
-          <button type="button" className="tool-btn" title="Swap panes (Ctrl+U)" onClick={swapPanes}>
-            <SwapIcon />
-            <span>Swap</span>
-          </button>
-          <button type="button" className="tool-btn" title="Compare directories (Shift+F2)" onClick={() => void triggerCompare()}>
-            <CompareIcon />
-            <span>Compare</span>
-          </button>
-          <button
-            type="button"
-            className="tool-btn"
-            title="Find files (Alt+F7)"
-            onClick={() => setDialog({ kind: "search", rootPath: activeTab.virtualSearch ? (hostState.workspaceFolder ?? hostState.homeDir) : activeTab.path.split("::")[0]! })}
-          >
-            <SearchIcon />
-            <span>Search</span>
-          </button>
-          <button type="button" className="tool-btn" title="Multi-Rename Tool (Ctrl+M)" onClick={triggerMultiRename}>
-            <span>Multi-Rename</span>
-          </button>
-          <button
-            type="button"
-            className={`tool-btn ${activeTab.showHidden ? "toggled" : ""}`}
-            title="Toggle hidden files (Ctrl+H)"
-            onClick={toggleHidden}
-          >
-            <EyeIcon />
-            <span>Hidden</span>
-          </button>
-          <button type="button" className="tool-btn" title="Refresh both panes (Ctrl+R)" onClick={refreshBoth}>
-            <RefreshIcon />
-          </button>
-        </div>
-
-        <div className="spacer" />
-
-        {inWorkspaceTab && (
-          <div className="toolbar-group">
-            <button type="button" className="tool-btn accent-btn" title="Add selected file paths to chat composer" onClick={() => void addSelectedToComposer()}>
-              <ChatIcon />
-              <span>To composer</span>
-            </button>
-            <button type="button" className="tool-btn accent-btn" title="Ask Mirador agent about selected files" onClick={openAskAgent}>
-              <span>Ask agent</span>
-            </button>
-          </div>
-        )}
-
-        <button type="button" className="tool-btn" title="Keyboard shortcuts (F1 or ?)" onClick={() => setDialog({ kind: "help" })}>
-          <span>?</span>
-        </button>
-      </header>
-
-      {/* Dual Panes */}
       <div ref={panesContainerRef} className="panes-container">
         <div style={{ width: `${splitRatio * 100}%`, flexShrink: 0, display: "flex", minWidth: 220, overflow: "hidden" }}>
-          <PaneView
-            paneId="left"
-            active={activePane === "left"}
-            pane={panes.left}
-            tab={leftTab}
-            listing={listings.left}
-            loading={loadingPane.left}
-            selected={selections.left}
-            cursorIndex={cursors.left}
-            dirSizes={dirSizes}
-            filterOpen={filters.left.open}
-            filterText={filters.left.text}
-            editingPath={editingPathPane === "left"}
-            quickSearch={quickSearchDisplayFor("left")}
-            onActivate={() => activatePane("left")}
-            onNavigate={(p) => navigatePane("left", p)}
-            onBack={() => goBack("left")}
-            onForward={() => goForward("left")}
-            onUp={() => goUp("left")}
-            onSelectTab={(id) => selectTab("left", id)}
-            onNewTab={() => newTab("left")}
-            onCloseTab={(id) => closeTab("left", id)}
-            onSort={(f) => toggleSort("left", f)}
-            onCursorChange={(idx) => {
-              setQuickSearch(null);
-              setCursors((prev) => ({ ...prev, left: idx }));
-            }}
-            onToggleSelect={(path, idx, range) => toggleSelectRow("left", path, idx, range)}
-            onOpenEntry={(entry) => openEntry("left", entry)}
-            onFilterToggle={(open) => setFilters((prev) => ({ ...prev, left: { ...prev.left, open } }))}
-            onFilterChange={(text) => setFilters((prev) => ({ ...prev, left: { ...prev.left, text } }))}
-            onEditingPathChange={(ed) => setEditingPathPane(ed ? "left" : null)}
-            onQuickSearchStep={(step) => quickSearch && applyQuickSearch("left", quickSearch.query, step)}
-            onQuickSearchClose={() => setQuickSearch(null)}
-            onDropEntries={(_src, paths, targetDir, copyMode) => void executeTransfer(copyMode ? "copy" : "move", paths, targetDir, "ask")}
-            onContextMenu={(e, entry) => {
-              e.preventDefault();
-              setActivePane("left");
-              setContextMenu({ x: e.clientX, y: e.clientY, paneId: "left", entry });
-            }}
-          />
+          {renderPane("left")}
         </div>
 
         <div
@@ -1107,233 +956,53 @@ function CommanderApp() {
         />
 
         <div style={{ flex: 1, display: "flex", minWidth: 220, overflow: "hidden" }}>
-          <PaneView
-            paneId="right"
-            active={activePane === "right"}
-            pane={panes.right}
-            tab={rightTab}
-            listing={listings.right}
-            loading={loadingPane.right}
-            selected={selections.right}
-            cursorIndex={cursors.right}
-            dirSizes={dirSizes}
-            filterOpen={filters.right.open}
-            filterText={filters.right.text}
-            editingPath={editingPathPane === "right"}
-            quickSearch={quickSearchDisplayFor("right")}
-            onActivate={() => activatePane("right")}
-            onNavigate={(p) => navigatePane("right", p)}
-            onBack={() => goBack("right")}
-            onForward={() => goForward("right")}
-            onUp={() => goUp("right")}
-            onSelectTab={(id) => selectTab("right", id)}
-            onNewTab={() => newTab("right")}
-            onCloseTab={(id) => closeTab("right", id)}
-            onSort={(f) => toggleSort("right", f)}
-            onCursorChange={(idx) => {
-              setQuickSearch(null);
-              setCursors((prev) => ({ ...prev, right: idx }));
-            }}
-            onToggleSelect={(path, idx, range) => toggleSelectRow("right", path, idx, range)}
-            onOpenEntry={(entry) => openEntry("right", entry)}
-            onFilterToggle={(open) => setFilters((prev) => ({ ...prev, right: { ...prev.right, open } }))}
-            onFilterChange={(text) => setFilters((prev) => ({ ...prev, right: { ...prev.right, text } }))}
-            onEditingPathChange={(ed) => setEditingPathPane(ed ? "right" : null)}
-            onQuickSearchStep={(step) => quickSearch && applyQuickSearch("right", quickSearch.query, step)}
-            onQuickSearchClose={() => setQuickSearch(null)}
-            onDropEntries={(_src, paths, targetDir, copyMode) => void executeTransfer(copyMode ? "copy" : "move", paths, targetDir, "ask")}
-            onContextMenu={(e, entry) => {
-              e.preventDefault();
-              setActivePane("right");
-              setContextMenu({ x: e.clientX, y: e.clientY, paneId: "right", entry });
-            }}
-          />
+          {renderPane("right")}
         </div>
       </div>
 
-      {/* Bottom Total Commander Function Key Bar */}
-      <footer className="fkey-bar">
-        <button
-          type="button"
-          className="fkey-btn"
-          onClick={() => {
-            const entry = cursorEntryOf(activePane);
-            if (entry && !entry.isDir) setDialog({ kind: "viewer", path: entry.path, mode: "view" });
-          }}
-        >
-          <span className="fkey-num">F3</span> View
-        </button>
-        <button
-          type="button"
-          className="fkey-btn"
-          onClick={() => {
-            const entry = cursorEntryOf(activePane);
-            if (entry && !entry.isDir && !entry.path.includes("::")) setDialog({ kind: "viewer", path: entry.path, mode: "edit" });
-          }}
-        >
-          <span className="fkey-num">F4</span> Edit
-        </button>
-        <button type="button" className="fkey-btn" onClick={() => triggerCopyOrMove("copy")}>
-          <span className="fkey-num">F5</span> Copy
-        </button>
-        <button type="button" className="fkey-btn" onClick={() => triggerCopyOrMove("move")}>
-          <span className="fkey-num">F6</span> Move
-        </button>
-        <button
-          type="button"
-          className="fkey-btn"
-          onClick={() => {
-            if (!activeTab.virtualSearch && !activeTab.path.includes("::")) setDialog({ kind: "mkdir", parentDir: activeTab.path });
-          }}
-        >
-          <span className="fkey-num">F7</span> Mkdir
-        </button>
-        <button type="button" className="fkey-btn danger" onClick={() => triggerDelete(false)}>
-          <span className="fkey-num">F8</span> Delete
-        </button>
-        <button type="button" className="fkey-btn" onClick={triggerPack}>
-          <span className="fkey-num">A+F5</span> Pack
-        </button>
-        <button
-          type="button"
-          className="fkey-btn"
-          onClick={() => setDialog({ kind: "search", rootPath: activeTab.virtualSearch ? (hostState.workspaceFolder ?? hostState.homeDir) : activeTab.path.split("::")[0]! })}
-        >
-          <span className="fkey-num">A+F7</span> Search
-        </button>
-      </footer>
+      <FunctionKeyBar
+        onView={() => {
+          const entry = cursorEntryOf(activePane);
+          if (entry && !entry.isDir) setViewerOverlay({ path: entry.path, mode: "view" });
+        }}
+        onEdit={() => {
+          const entry = cursorEntryOf(activePane);
+          if (entry && !entry.isDir && !entry.path.includes("::")) setViewerOverlay({ path: entry.path, mode: "edit" });
+        }}
+        onCopy={() => triggerCopyOrMove("copy")}
+        onMove={() => triggerCopyOrMove("move")}
+        onMkdir={() => {
+          if (!activeTab.virtualSearch && !activeTab.path.includes("::")) setDialog({ kind: "mkdir", parentDir: activeTab.path });
+        }}
+        onDelete={() => triggerDelete(false)}
+        onPack={() => triggerPack()}
+        onSearch={() => setDialog({ kind: "search", rootPath: searchRootForActive })}
+      />
 
-      {/* Context Menu */}
       {contextMenu && (
-        <div
-          className="context-menu"
-          style={{ left: Math.min(contextMenu.x, window.innerWidth - 210), top: Math.min(contextMenu.y, window.innerHeight - 280) }}
-          onClick={() => setContextMenu(null)}
-        >
-          {contextMenu.entry && !contextMenu.entry.isDir && (
-            <>
-              <button
-                type="button"
-                className="context-item"
-                onClick={() => setDialog({ kind: "viewer", path: contextMenu.entry!.path, mode: "view" })}
-              >
-                <span>View</span>
-                <span className="context-kbd">F3</span>
-              </button>
-              {!contextMenu.entry.path.includes("::") && (
-                <button
-                  type="button"
-                  className="context-item"
-                  onClick={() => setDialog({ kind: "viewer", path: contextMenu.entry!.path, mode: "edit" })}
-                >
-                  <span>Edit</span>
-                  <span className="context-kbd">F4</span>
-                </button>
-              )}
-            </>
-          )}
-          {contextMenu.entry && contextMenu.entry.isArchive && (
-            <button type="button" className="context-item" onClick={triggerUnpack}>
-              <span>Unpack archive…</span>
-              <span className="context-kbd">Alt+F9</span>
-            </button>
-          )}
-          {contextMenu.entry && !contextMenu.entry.path.includes("::") && (
-            <>
-              <button type="button" className="context-item" onClick={() => triggerCopyOrMove("copy")}>
-                <span>Copy to other pane</span>
-                <span className="context-kbd">F5</span>
-              </button>
-              <button type="button" className="context-item" onClick={() => triggerCopyOrMove("move")}>
-                <span>Move to other pane</span>
-                <span className="context-kbd">F6</span>
-              </button>
-              <button
-                type="button"
-                className="context-item"
-                onClick={() => setDialog({ kind: "rename", entry: contextMenu.entry! })}
-              >
-                <span>Rename</span>
-                <span className="context-kbd">F2</span>
-              </button>
-              <button type="button" className="context-item" onClick={triggerMultiRename}>
-                <span>Multi-Rename…</span>
-                <span className="context-kbd">Ctrl+M</span>
-              </button>
-              <button type="button" className="context-item" onClick={triggerPack}>
-                <span>Pack to archive…</span>
-                <span className="context-kbd">Alt+F5</span>
-              </button>
-              <div className="context-sep" />
-              <button
-                type="button"
-                className="context-item"
-                onClick={() => {
-                  void navigator.clipboard.writeText(contextMenu.entry!.path).then(() => showToast("Copied path"));
-                }}
-              >
-                <span>Copy full path</span>
-              </button>
-              <button
-                type="button"
-                className="context-item"
-                onClick={() => void sendAction({ kind: "open-external", path: contextMenu.entry!.path, how: "reveal" }).catch((err) => showToast(failureText(err), true))}
-              >
-                <span>Reveal in OS</span>
-              </button>
-              <button
-                type="button"
-                className="context-item"
-                onClick={() => setDialog({ kind: "properties", path: contextMenu.entry!.path })}
-              >
-                <span>Properties</span>
-                <span className="context-kbd">Alt+Enter</span>
-              </button>
-              {inWorkspaceTab && (
-                <>
-                  <div className="context-sep" />
-                  <button type="button" className="context-item" onClick={() => void addSelectedToComposer()}>
-                    <span>Add path to composer</span>
-                  </button>
-                  <button type="button" className="context-item" onClick={openAskAgent}>
-                    <span>Ask agent about this</span>
-                  </button>
-                </>
-              )}
-              <div className="context-sep" />
-              <button type="button" className="context-item danger" onClick={() => triggerDelete(false)}>
-                <span>Move to Trash</span>
-                <span className="context-kbd">F8</span>
-              </button>
-            </>
-          )}
-          {!contextMenu.entry && !activeTab.virtualSearch && !activeTab.path.includes("::") && (
-            <>
-              <button type="button" className="context-item" onClick={() => setDialog({ kind: "mkdir", parentDir: activeTab.path })}>
-                <span>New folder</span>
-                <span className="context-kbd">F7</span>
-              </button>
-              <button type="button" className="context-item" onClick={() => setDialog({ kind: "mkfile", parentDir: activeTab.path })}>
-                <span>New file</span>
-                <span className="context-kbd">Shift+F4</span>
-              </button>
-              <button type="button" className="context-item" onClick={mirrorPane}>
-                <span>Mirror folder to other pane</span>
-                <span className="context-kbd">Alt+=</span>
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Active Modal Dialogs */}
-      {dialog?.kind === "viewer" && (
-        <ViewerEditorModal
-          path={dialog.path}
-          initialMode={dialog.mode}
-          onClose={() => setDialog(null)}
-          onSaved={() => refreshBoth()}
-          onToast={(text, failed) => showToast(text, failed)}
+        <ContextMenu
+          menu={contextMenu}
+          activeTab={activeTab}
+          inWorkspaceTab={inWorkspaceTab}
+          targetPaths={contextMenuTargets}
+          onClose={() => setContextMenu(null)}
+          onView={(path) => setViewerOverlay({ path, mode: "view" })}
+          onEdit={(path) => setViewerOverlay({ path, mode: "edit" })}
+          onOpenExternal={(path, how) => openExternal(path, how)}
+          onUnpack={(archivePath) => triggerUnpack(archivePath)}
+          onCopy={(paths) => triggerCopyOrMove("copy", paths)}
+          onMove={(paths) => triggerCopyOrMove("move", paths)}
+          onRename={(entry) => setDialog({ kind: "rename", entry })}
+          onMultiRename={(paths) => triggerMultiRename(paths)}
+          onPack={(paths) => triggerPack(paths)}
+          onCopyPaths={(paths) => void copyPathsToClipboard(paths)}
+          onProperties={(path) => setDialog({ kind: "properties", path })}
+          onAddToComposer={(paths) => void addSelectedToComposer(paths)}
+          onAskAgent={(paths) => openAskAgent(paths)}
+          onDelete={(paths) => triggerDelete(false, paths)}
+          onMkdir={() => setDialog({ kind: "mkdir", parentDir: activeTab.path })}
+          onMkfile={() => setDialog({ kind: "mkfile", parentDir: activeTab.path })}
+          onMirror={mirrorPane}
         />
       )}
 
@@ -1344,8 +1013,12 @@ function CommanderApp() {
           label="Destination folder"
           initialValue={dialog.destDir}
           confirmLabel={dialog.kind === "copy" ? "Copy" : "Move"}
-          hint={dialog.sources.length === 1 ? basenameOf(dialog.sources[0]!) : undefined}
-          onConfirm={(dest) => void executeTransfer(dialog.kind, dialog.sources, dest, "ask")}
+          hint={
+            dialog.sources.length === 1
+              ? basenameOf(dialog.sources[0]!)
+              : `${dialog.sources.slice(0, 3).map(basenameOf).join(", ")}${dialog.sources.length > 3 ? ` +${dialog.sources.length - 3} more` : ""}`
+          }
+          onConfirm={(dest) => executeTransfer(dialog.kind, dialog.sources, dest, "ask")}
           onClose={() => setDialog(null)}
         />
       )}
@@ -1354,7 +1027,7 @@ function CommanderApp() {
         <ConflictDialog
           operation={dialog.operation}
           conflicts={dialog.conflicts}
-          onResolve={(policy) => void executeTransfer(dialog.operation, dialog.sources, dialog.destDir, policy)}
+          onResolve={(policy) => executeTransfer(dialog.operation, dialog.sources, dialog.destDir, policy)}
           onClose={() => setDialog(null)}
         />
       )}
@@ -1369,7 +1042,8 @@ function CommanderApp() {
           hint="Supports nested paths like src/components"
           onConfirm={async (name) => {
             try {
-              await sendAction({ kind: "mkdir", parentDir: dialog.parentDir, name });
+              const res = await sendAction<{ path: string }>({ kind: "mkdir", parentDir: dialog.parentDir, name });
+              pendingFocusPathRef.current[activePane] = res.path;
               setDialog(null);
               refreshBoth();
               showToast(`Created folder ${name}`);
@@ -1391,8 +1065,9 @@ function CommanderApp() {
           onConfirm={async (name) => {
             try {
               const res = await sendAction<{ path: string }>({ kind: "mkfile", parentDir: dialog.parentDir, name });
+              setDialog(null);
               refreshBoth();
-              setDialog({ kind: "viewer", path: res.path, mode: "edit" });
+              setViewerOverlay({ path: res.path, mode: "edit" });
             } catch (err) {
               showToast(failureText(err), true);
             }
@@ -1412,6 +1087,7 @@ function CommanderApp() {
           onConfirm={async (newName) => {
             try {
               const res = await sendAction<{ from: string; to: string }>({ kind: "rename", path: dialog.entry.path, newName });
+              pendingFocusPathRef.current[activePane] = res.to;
               setDialog(null);
               refreshBoth();
               showToast(`Renamed to ${newName}`, false, { kind: "revert-rename", pairs: [res] });
@@ -1427,7 +1103,7 @@ function CommanderApp() {
         <DeleteConfirmDialog
           paths={dialog.paths}
           permanent={dialog.permanent}
-          onConfirm={(perm) => void executeDelete(dialog.paths, perm)}
+          onConfirm={(perm) => executeDelete(dialog.paths, perm)}
           onClose={() => setDialog(null)}
         />
       )}
@@ -1464,9 +1140,9 @@ function CommanderApp() {
           onClose={() => setDialog(null)}
           onJumpTo={(entry) => {
             const targetDir = entry.isDir ? entry.path : (entry.dir ?? parentOf(entry.path));
-            if (targetDir) navigatePane(activePane, targetDir);
+            if (targetDir) navigatePane(activePane, targetDir, entry.isDir ? undefined : entry.path);
           }}
-          onView={(entry) => setDialog({ kind: "viewer", path: entry.path, mode: "view" })}
+          onView={(entry) => setViewerOverlay({ path: entry.path, mode: "view" })}
           onFeedToListbox={(feed: SearchFeed) => {
             newTab(activePane, {
               path: `search://${Date.now()}`,
@@ -1577,9 +1253,15 @@ function CommanderApp() {
       {dialog?.kind === "ask-agent" && (
         <AskAgentDialog
           paths={dialog.paths}
-          onPrompt={(text) => void window.mirador.prompt(text).then(() => showToast("Sent to current conversation"), (err) => showToast(failureText(err), true))}
+          onPrompt={(text) =>
+            void window.mirador
+              .prompt(text)
+              .then(() => showToast("Sent to current conversation"), (err) => showToast(failureText(err), true))
+          }
           onStartConversation={(text) =>
-            void window.mirador.startConversation(text).then(() => showToast("Started new conversation"), (err) => showToast(failureText(err), true))
+            void window.mirador
+              .startConversation(text)
+              .then(() => showToast("Started new conversation"), (err) => showToast(failureText(err), true))
           }
           onClose={() => setDialog(null)}
         />
@@ -1587,7 +1269,18 @@ function CommanderApp() {
 
       {dialog?.kind === "help" && <HelpDialog onClose={() => setDialog(null)} />}
 
-      {/* Toast with optional Undo */}
+      {/* Stacked Viewer/Editor overlay (can open cleanly above Search without discarding results) */}
+      {viewerOverlay && (
+        <ViewerEditorModal
+          path={viewerOverlay.path}
+          initialMode={viewerOverlay.mode}
+          zIndex={110}
+          onClose={() => setViewerOverlay(null)}
+          onSaved={() => refreshBoth()}
+          onToast={(text, failed) => showToast(text, failed)}
+        />
+      )}
+
       {toast && (
         <div className={`toast ${toast.failed ? "failed" : ""}`} role="status">
           <span>{toast.text}</span>
@@ -1602,7 +1295,6 @@ function CommanderApp() {
   );
 }
 
-// Mount view and inject bundled stylesheet.
 const style = document.createElement("style");
 style.textContent = viewStyles;
 document.head.append(style);

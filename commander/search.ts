@@ -1,4 +1,4 @@
-import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { lstat, open, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { extensionOf, isArchiveFilename } from "./archives.ts";
 import { expandPath } from "./fs-ops.ts";
@@ -10,6 +10,16 @@ const IGNORED_DIRS = new Set([".git", "node_modules", ".hg", ".svn", "dist", "bu
 const MAX_CONTENT_SCAN_BYTES = 1024 * 1024;
 const DEFAULT_MAX_RESULTS = 500;
 
+const activeSearches = new Map<string, AbortController>();
+
+export function cancelSearch(searchId: string): boolean {
+  const controller = activeSearches.get(searchId);
+  if (!controller) return false;
+  controller.abort();
+  activeSearches.delete(searchId);
+  return true;
+}
+
 function compileMatcher(pattern: string, regex: boolean, caseSensitive: boolean): (text: string) => boolean {
   if (!pattern.trim()) return () => true;
   if (regex) {
@@ -19,23 +29,23 @@ function compileMatcher(pattern: string, regex: boolean, caseSensitive: boolean)
   return (text) => matchesPattern(text, pattern, caseSensitive);
 }
 
-function findContentMatch(
+async function findContentMatch(
   fullPath: string,
   size: number,
   contentPattern: string,
   regex: boolean,
   caseSensitive: boolean,
-): { line: number; text: string } | null {
+): Promise<{ line: number; text: string } | null> {
   if (size === 0 || size > MAX_CONTENT_SCAN_BYTES) return null;
   let bytes: Uint8Array;
   try {
-    const fd = openSync(fullPath, "r");
+    const fh = await open(fullPath, "r");
     try {
       const buf = new Uint8Array(size);
-      const n = readSync(fd, buf, 0, size, 0);
-      bytes = buf.subarray(0, n);
+      const { bytesRead } = await fh.read(buf, 0, size, 0);
+      bytes = buf.subarray(0, bytesRead);
     } finally {
-      closeSync(fd);
+      await fh.close();
     }
   } catch {
     return null;
@@ -60,98 +70,117 @@ function findContentMatch(
   return null;
 }
 
-export function searchFiles(query: SearchQuery): SearchResponse {
+export async function searchFiles(query: SearchQuery): Promise<SearchResponse> {
   const started = Date.now();
   const root = expandPath(query.rootPath);
   const maxResults = query.maxResults ?? DEFAULT_MAX_RESULTS;
   const nameMatches = compileMatcher(query.namePattern, query.regex, query.caseSensitive);
   const hasContent = query.contentPattern.trim().length > 0;
-  // Validate content regex upfront so bad regexes fail immediately with a clear message.
   if (hasContent && query.regex) new RegExp(query.contentPattern, query.caseSensitive ? "" : "i");
+
+  const controller = new AbortController();
+  if (query.searchId) {
+    activeSearches.get(query.searchId)?.abort();
+    activeSearches.set(query.searchId, controller);
+  }
 
   const entries: FileEntry[] = [];
   let scannedFiles = 0;
   let scannedDirs = 0;
   let truncated = false;
+  let cancelled = false;
 
-  const stack: string[] = [root];
-  while (stack.length > 0) {
-    const dir = stack.pop()!;
-    scannedDirs++;
-    let dirents;
-    try {
-      dirents = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-
-    for (const dirent of dirents) {
-      const hidden = dirent.name.startsWith(".");
-      if (!query.includeHidden && hidden) continue;
-      if (dirent.isDirectory() && query.skipIgnoredDirs && IGNORED_DIRS.has(dirent.name)) continue;
-
-      const fullPath = join(dir, dirent.name);
-      const isSymlink = dirent.isSymbolicLink();
-      if (isSymlink) continue;
-
-      let stat;
+  try {
+    const stack: string[] = [root];
+    while (stack.length > 0) {
+      if (controller.signal.aborted) {
+        cancelled = true;
+        break;
+      }
+      const dir = stack.pop()!;
+      scannedDirs++;
+      let dirents;
       try {
-        stat = lstatSync(fullPath);
+        dirents = await readdir(dir, { withFileTypes: true });
       } catch {
         continue;
       }
 
-      const isDir = stat.isDirectory();
-      if (isDir) {
-        stack.push(fullPath);
-        if (!hasContent && nameMatches(dirent.name)) {
+      for (const dirent of dirents) {
+        if (controller.signal.aborted) {
+          cancelled = true;
+          break;
+        }
+        const hidden = dirent.name.startsWith(".");
+        if (!query.includeHidden && hidden) continue;
+        if (dirent.isDirectory() && query.skipIgnoredDirs && IGNORED_DIRS.has(dirent.name)) continue;
+
+        const fullPath = join(dir, dirent.name);
+        if (dirent.isSymbolicLink()) continue;
+
+        let st;
+        try {
+          st = await lstat(fullPath);
+        } catch {
+          continue;
+        }
+
+        const isDir = st.isDirectory();
+        if (isDir) {
+          stack.push(fullPath);
+          if (!hasContent && nameMatches(dirent.name)) {
+            entries.push({
+              name: dirent.name,
+              ext: "",
+              path: fullPath,
+              dir,
+              isDir: true,
+              isSymlink: false,
+              isArchive: false,
+              size: 0,
+              mtimeMs: st.mtimeMs,
+              mode: st.mode,
+              hidden,
+              readable: true,
+            });
+          }
+        } else {
+          scannedFiles++;
+          if (!nameMatches(dirent.name)) continue;
+          let matchLine: { line: number; text: string } | undefined;
+          if (hasContent) {
+            const hit = await findContentMatch(fullPath, st.size, query.contentPattern, query.regex, query.caseSensitive);
+            if (!hit) continue;
+            matchLine = hit;
+          }
           entries.push({
             name: dirent.name,
-            ext: "",
+            ext: extensionOf(dirent.name, false),
             path: fullPath,
             dir,
-            isDir: true,
+            isDir: false,
             isSymlink: false,
-            isArchive: false,
-            size: 0,
-            mtimeMs: stat.mtimeMs,
-            mode: stat.mode,
+            isArchive: isArchiveFilename(dirent.name),
+            size: st.size,
+            mtimeMs: st.mtimeMs,
+            mode: st.mode,
             hidden,
             readable: true,
+            matchLine,
           });
         }
-      } else {
-        scannedFiles++;
-        if (!nameMatches(dirent.name)) continue;
-        let matchLine: { line: number; text: string } | undefined;
-        if (hasContent) {
-          const hit = findContentMatch(fullPath, stat.size, query.contentPattern, query.regex, query.caseSensitive);
-          if (!hit) continue;
-          matchLine = hit;
-        }
-        entries.push({
-          name: dirent.name,
-          ext: extensionOf(dirent.name, false),
-          path: fullPath,
-          dir,
-          isDir: false,
-          isSymlink: false,
-          isArchive: isArchiveFilename(dirent.name),
-          size: stat.size,
-          mtimeMs: stat.mtimeMs,
-          mode: stat.mode,
-          hidden,
-          readable: true,
-          matchLine,
-        });
-      }
 
-      if (entries.length >= maxResults) {
-        truncated = true;
-        break;
+        if (entries.length >= maxResults) {
+          truncated = true;
+          break;
+        }
       }
+      if (truncated || cancelled) break;
     }
-    if (truncated) break;
+  } finally {
+    if (query.searchId && activeSearches.get(query.searchId) === controller) {
+      activeSearches.delete(query.searchId);
+    }
   }
 
   return {
@@ -159,6 +188,7 @@ export function searchFiles(query: SearchQuery): SearchResponse {
     scannedFiles,
     scannedDirs,
     truncated,
+    cancelled,
     durationMs: Date.now() - started,
   };
 }

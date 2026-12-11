@@ -33,7 +33,7 @@ import {
 } from "./model.ts";
 import { applyMultiRename, previewMultiRename, revertRenamePairs } from "./multi-rename.ts";
 import { previewFile, saveTextFile } from "./preview.ts";
-import { searchFiles } from "./search.ts";
+import { cancelSearch, searchFiles } from "./search.ts";
 
 const LAYOUT_KEY = "commander.layout.v1";
 const WINDOW_LAYOUT_KEY = "commander.windowLayout.v1";
@@ -48,12 +48,25 @@ interface SavedLayout {
 }
 
 const selectionByScope = new Map<string, SelectionRecord>();
+const fsChangeSeqByScope = new Map<string, number>();
+const pendingFocusByScope = new Map<string, { pane: PaneId; path: string; seq: number }>();
+let focusSeqCounter = 1;
 
 export function getRecordedSelection(scopeId: string): SelectionRecord | null {
   return selectionByScope.get(scopeId) ?? null;
 }
 
-function defaultTab(id: string, folder: string, showHidden: boolean): PaneTabState {
+export function bumpFsChangeSeq(scopeId: string): number {
+  const next = (fsChangeSeqByScope.get(scopeId) ?? 0) + 1;
+  fsChangeSeqByScope.set(scopeId, next);
+  return next;
+}
+
+export function setPendingFocus(scopeId: string, pane: PaneId, path: string): void {
+  pendingFocusByScope.set(scopeId, { pane, path, seq: focusSeqCounter++ });
+}
+
+function defaultTab(id: string, folder: string): PaneTabState {
   const safePath = existsSync(folder) ? folder : homedir();
   return {
     id,
@@ -63,13 +76,13 @@ function defaultTab(id: string, folder: string, showHidden: boolean): PaneTabSta
     historyIndex: 0,
     sortField: "name",
     sortDir: "asc",
-    showHidden,
+    showHidden: false,
   };
 }
 
-function defaultLayout(initialFolder: string, showHidden: boolean): SavedLayout {
-  const leftTab = defaultTab("left-1", initialFolder, showHidden);
-  const rightTab = defaultTab("right-1", initialFolder, showHidden);
+function defaultLayout(initialFolder: string): SavedLayout {
+  const leftTab = defaultTab("left-1", initialFolder);
+  const rightTab = defaultTab("right-1", initialFolder);
   return {
     panes: {
       left: { tabs: [leftTab], activeTabId: leftTab.id },
@@ -86,8 +99,6 @@ function readPrefs(sharedStorage: CanvasPluginStorage): CommanderPrefs {
   const record = raw as Partial<CommanderPrefs>;
   return {
     splitRatio: typeof record.splitRatio === "number" && record.splitRatio >= 0.2 && record.splitRatio <= 0.8 ? record.splitRatio : DEFAULT_PREFS.splitRatio,
-    confirmDelete: typeof record.confirmDelete === "boolean" ? record.confirmDelete : DEFAULT_PREFS.confirmDelete,
-    showHiddenDefault: typeof record.showHiddenDefault === "boolean" ? record.showHiddenDefault : DEFAULT_PREFS.showHiddenDefault,
   };
 }
 
@@ -104,18 +115,55 @@ function readBookmarks(sharedStorage: CanvasPluginStorage): Bookmark[] {
   );
 }
 
-function readLayout(storage: CanvasPluginStorage, key: string, fallbackFolder: string, showHidden: boolean): SavedLayout {
+/** Strips transient virtual search results before writing layout to SQLite so storage stays lean. */
+function sanitizePaneForStorage(pane: PaneState, paneId: PaneId, fallbackFolder: string): PaneState {
+  const realTabs = pane.tabs
+    .filter((tab) => !tab.virtualSearch && !tab.path.startsWith("search://"))
+    .map((tab) => ({ ...tab, virtualSearch: undefined }));
+  if (realTabs.length === 0) {
+    const fallback = defaultTab(`${paneId}-1`, fallbackFolder);
+    return { tabs: [fallback], activeTabId: fallback.id };
+  }
+  const activeExists = realTabs.some((t) => t.id === pane.activeTabId);
+  return {
+    tabs: realTabs,
+    activeTabId: activeExists ? pane.activeTabId : realTabs[realTabs.length - 1]!.id,
+  };
+}
+
+function sanitizePanesForStorage(panes: Record<PaneId, PaneState>, fallbackFolder: string): Record<PaneId, PaneState> {
+  return {
+    left: sanitizePaneForStorage(panes.left, "left", fallbackFolder),
+    right: sanitizePaneForStorage(panes.right, "right", fallbackFolder),
+  };
+}
+
+function readLayout(storage: CanvasPluginStorage, key: string, fallbackFolder: string): SavedLayout {
   const raw = storage.get(key);
-  if (!raw || typeof raw !== "object") return defaultLayout(fallbackFolder, showHidden);
+  if (!raw || typeof raw !== "object") return defaultLayout(fallbackFolder);
   const saved = raw as Partial<SavedLayout>;
   if (!saved.panes?.left?.tabs?.length || !saved.panes?.right?.tabs?.length) {
-    return defaultLayout(fallbackFolder, showHidden);
+    return defaultLayout(fallbackFolder);
   }
   return {
-    panes: saved.panes,
+    panes: sanitizePanesForStorage(saved.panes, fallbackFolder),
     activePane: saved.activePane === "right" ? "right" : "left",
     revision: typeof saved.revision === "number" ? saved.revision : 1,
     lastSavedBy: typeof saved.lastSavedBy === "string" ? saved.lastSavedBy : undefined,
+  };
+}
+
+export function readStoredPaneSummary(
+  storage: CanvasPluginStorage,
+  fallbackFolder: string,
+): { activePane: PaneId; leftPath: string; rightPath: string } {
+  const layout = readLayout(storage, LAYOUT_KEY, fallbackFolder);
+  const leftActive = layout.panes.left.tabs.find((t) => t.id === layout.panes.left.activeTabId) ?? layout.panes.left.tabs[0]!;
+  const rightActive = layout.panes.right.tabs.find((t) => t.id === layout.panes.right.activeTabId) ?? layout.panes.right.tabs[0]!;
+  return {
+    activePane: layout.activePane,
+    leftPath: leftActive.path,
+    rightPath: rightActive.path,
   };
 }
 
@@ -134,7 +182,7 @@ export function buildHostState(options: ScopeOptions): CommanderHostState {
   const bookmarks = readBookmarks(options.sharedStorage);
   const layoutKey = options.place === "tab" ? LAYOUT_KEY : WINDOW_LAYOUT_KEY;
   const fallbackFolder = options.workspace?.folder ?? homedir();
-  const layout = readLayout(options.storage, layoutKey, fallbackFolder, prefs.showHiddenDefault);
+  const layout = readLayout(options.storage, layoutKey, fallbackFolder);
 
   return {
     place: options.place,
@@ -149,18 +197,18 @@ export function buildHostState(options: ScopeOptions): CommanderHostState {
     activePane: layout.activePane,
     prefs,
     revision: layout.revision ?? 1,
+    fsChangeSeq: fsChangeSeqByScope.get(options.scopeId) ?? 0,
     lastSavedBy: layout.lastSavedBy,
+    pendingFocus: pendingFocusByScope.get(options.scopeId),
   };
 }
 
 export function setWorkspacePanePaths(
   storage: CanvasPluginStorage,
-  sharedStorage: CanvasPluginStorage,
   fallbackFolder: string,
   paths: { left?: string; right?: string; activePane?: PaneId },
 ): SavedLayout {
-  const prefs = readPrefs(sharedStorage);
-  const layout = readLayout(storage, LAYOUT_KEY, fallbackFolder, prefs.showHiddenDefault);
+  const layout = readLayout(storage, LAYOUT_KEY, fallbackFolder);
   const updatePane = (paneId: PaneId, nextPath?: string) => {
     if (!nextPath) return;
     const expanded = expandPath(nextPath, fallbackFolder);
@@ -191,21 +239,22 @@ export function setWorkspacePanePaths(
   return layout;
 }
 
-export function handleCommanderAction(rawAction: unknown, options: ScopeOptions): unknown {
+export async function handleCommanderAction(rawAction: unknown, options: ScopeOptions): Promise<unknown> {
   if (!rawAction || typeof rawAction !== "object" || !("kind" in rawAction)) {
     throw new Error("Invalid commander action.");
   }
   const action = rawAction as CommanderAction;
   const layoutKey = options.place === "tab" ? LAYOUT_KEY : WINDOW_LAYOUT_KEY;
+  const fallbackFolder = options.workspace?.folder ?? homedir();
 
   switch (action.kind) {
     case "list":
       return readDirectory(action.path, action.showHidden, action.sortField, action.sortDir);
 
     case "save-layout": {
-      const current = readLayout(options.storage, layoutKey, options.workspace?.folder ?? homedir(), DEFAULT_PREFS.showHiddenDefault);
+      const current = readLayout(options.storage, layoutKey, fallbackFolder);
       const next: SavedLayout = {
-        panes: action.panes,
+        panes: sanitizePanesForStorage(action.panes, fallbackFolder),
         activePane: action.activePane,
         revision: (current.revision ?? 1) + 1,
         lastSavedBy: action.clientId,
@@ -233,32 +282,32 @@ export function handleCommanderAction(rawAction: unknown, options: ScopeOptions)
       return renameEntry(action.path, action.newName);
 
     case "mkdir":
-      return { path: makeDirectory(action.parentDir, action.name) };
+      return { path: await makeDirectory(action.parentDir, action.name) };
 
     case "mkfile":
-      return { path: createFile(action.parentDir, action.name) };
+      return { path: await createFile(action.parentDir, action.name) };
 
     case "delete":
       return deleteEntries(action.paths, action.permanent);
 
     case "undo": {
       if (action.undo.kind === "restore-trash") {
-        return { restored: restoreTrashed(action.undo.items) };
+        return { restored: await restoreTrashed(action.undo.items) };
       }
-      return { reverted: revertRenamePairs(action.undo.pairs) };
+      return { reverted: await revertRenamePairs(action.undo.pairs) };
     }
 
     case "preview":
       return previewFile(action.path, action.mode ?? "auto", action.hexOffset ?? 0);
 
     case "save-file":
-      return saveTextFile(action.path, action.content, action.expectedMtimeMs);
+      return saveTextFile(action.path, action.content, action.expectedMtimeMs, action.force ?? false);
 
     case "properties":
       return getEntryProperties(action.path, action.computeDirSize ?? false);
 
     case "chmod":
-      chmodEntry(action.path, action.mode);
+      await chmodEntry(action.path, action.mode);
       return { ok: true };
 
     case "dir-size":
@@ -266,6 +315,9 @@ export function handleCommanderAction(rawAction: unknown, options: ScopeOptions)
 
     case "search":
       return searchFiles(action.query);
+
+    case "search-cancel":
+      return { cancelled: cancelSearch(action.searchId) };
 
     case "multi-rename-preview":
       return previewMultiRename(action.paths, action.config);
@@ -301,7 +353,7 @@ export function handleCommanderAction(rawAction: unknown, options: ScopeOptions)
     }
 
     case "open-external":
-      openExternally(action.path, action.how);
+      await openExternally(action.path, action.how);
       return { ok: true };
   }
 }
