@@ -828,6 +828,8 @@ html, body, #root {
   color: var(--mirador-text, #e8eaef);
   font: inherit;
   font-size: 12.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -1452,8 +1454,16 @@ html, body, #root {
 
 .hotlist-add {
   display: flex;
+  align-items: center;
   gap: 8px;
   margin-bottom: 12px;
+}
+
+.hotlist-add input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  height: 30px;
 }
 
 .hotlist-list {
