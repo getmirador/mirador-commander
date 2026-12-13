@@ -3,6 +3,7 @@ import { basenameOf } from "./bridge.ts";
 import {
   ChatIcon,
   CompareIcon,
+  DirSizeIcon,
   EyeIcon,
   HomeIcon,
   OpenWorkspaceIcon,
@@ -18,6 +19,7 @@ interface ToolbarProps {
   hostState: CommanderHostState;
   activeTab: PaneTabState;
   quickView: boolean;
+  calculatingDirSizes: boolean;
   canOpenWorkspace: boolean;
   workspaceTargetPath: string | null;
   onNavigate(path: string): void;
@@ -25,6 +27,7 @@ interface ToolbarProps {
   onOpenHotlist(): void;
   onSwapPanes(): void;
   onCompare(): void;
+  onCalculateDirSizes(): void;
   onOpenSearch(): void;
   onMultiRename(): void;
   onToggleHidden(): void;
@@ -40,6 +43,7 @@ export function Toolbar({
   hostState,
   activeTab,
   quickView,
+  calculatingDirSizes,
   canOpenWorkspace,
   workspaceTargetPath,
   onNavigate,
@@ -47,6 +51,7 @@ export function Toolbar({
   onOpenHotlist,
   onSwapPanes,
   onCompare,
+  onCalculateDirSizes,
   onOpenSearch,
   onMultiRename,
   onToggleHidden,
@@ -152,6 +157,24 @@ export function Toolbar({
         >
           <CompareIcon />
           <span className="tool-lbl">Compare</span>
+        </button>
+        <button
+          type="button"
+          className={`tool-btn ${calculatingDirSizes ? "toggled calculating" : ""}`}
+          title={
+            calculatingDirSizes
+              ? "Stop calculating folder sizes (Alt+Shift+Enter or Esc)"
+              : "Calculate folder sizes in active pane (Alt+Shift+Enter)"
+          }
+          aria-label="Folder sizes"
+          aria-busy={calculatingDirSizes}
+          onClick={() => {
+            onCalculateDirSizes();
+            onReturnFocus();
+          }}
+        >
+          <DirSizeIcon />
+          <span className="tool-lbl">Sizes</span>
         </button>
         <button type="button" className="tool-btn" title="Search files (Alt+F7)" aria-label="Search" onClick={onOpenSearch}>
           <SearchIcon />

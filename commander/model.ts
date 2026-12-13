@@ -161,6 +161,13 @@ export interface PreviewData {
   inArchive: boolean;
 }
 
+export interface DirSizeResult {
+  size: number;
+  files: number;
+  folders: number;
+  cancelled?: boolean;
+}
+
 export interface EntryProperties {
   path: string;
   name: string;
@@ -270,7 +277,8 @@ export type CommanderAction =
   | { kind: "save-file"; path: string; content: string; expectedMtimeMs?: number; force?: boolean }
   | { kind: "properties"; path: string; computeDirSize?: boolean }
   | { kind: "chmod"; path: string; mode: number }
-  | { kind: "dir-size"; path: string }
+  | { kind: "dir-size"; path: string; calcId?: string }
+  | { kind: "dir-size-cancel"; calcId: string }
   | { kind: "search"; query: SearchQuery }
   | { kind: "search-cancel"; searchId: string }
   | { kind: "multi-rename-preview"; paths: string[]; config: MultiRenameConfig }

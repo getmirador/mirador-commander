@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import type { DirectoryListing, FileEntry, PaneId, PaneState, PaneTabState } from "../commander/model.ts";
+import type { DirectoryListing, DirSizeResult, FileEntry, PaneId, PaneState, PaneTabState } from "../commander/model.ts";
 import { hasParentRow } from "./Pane.tsx";
 
 export interface KeyboardContext {
@@ -12,7 +12,8 @@ export interface KeyboardContext {
   cursorIndex: number;
   cursorEntry: FileEntry | null;
   quickSearch: { paneId: PaneId; query: string } | null;
-  dirSizes: Record<string, number>;
+  dirSizes: Record<string, DirSizeResult>;
+  calculatingActivePane: boolean;
   activatePane(paneId: PaneId): void;
   setCursor(paneId: PaneId, nextIdx: number): void;
   toggleSelectRow(paneId: PaneId, path: string, rowIndex: number, range?: boolean): void;
@@ -26,6 +27,8 @@ export interface KeyboardContext {
   openEntry(paneId: PaneId, entry: FileEntry): void;
   openInOppositePane(entry: FileEntry): void;
   measureDirSize(path: string): void;
+  calculateAllDirSizes(): void;
+  cancelDirSizes(): void;
   openProperties(path: string): void;
   openHelp(): void;
   triggerCompare(): void;
@@ -115,6 +118,11 @@ export function useCommanderKeyboard(ctx: KeyboardContext) {
         }
       }
 
+      if (e.key === "Escape" && c.calculatingActivePane) {
+        e.preventDefault();
+        c.cancelDirSizes();
+        return;
+      }
       if (e.key === "Tab" && mod) {
         e.preventDefault();
         c.cycleTab(activePane, e.shiftKey ? -1 : 1);
@@ -159,7 +167,12 @@ export function useCommanderKeyboard(ctx: KeyboardContext) {
         c.setCursor(activePane, Math.max(0, currentIdx - 15));
         return;
       }
-      if (e.key === "Enter" && e.altKey) {
+      if (e.key === "Enter" && e.altKey && e.shiftKey && !mod) {
+        e.preventDefault();
+        c.calculateAllDirSizes();
+        return;
+      }
+      if (e.key === "Enter" && e.altKey && !e.shiftKey && !mod) {
         e.preventDefault();
         if (currentEntry && !currentEntry.path.includes("::")) c.openProperties(currentEntry.path);
         return;
@@ -179,7 +192,7 @@ export function useCommanderKeyboard(ctx: KeyboardContext) {
         e.preventDefault();
         if (currentEntry) {
           c.toggleSelectRow(activePane, currentEntry.path, currentIdx, false);
-          if (e.key === " " && currentEntry.isDir && !currentEntry.path.includes("::") && c.dirSizes[currentEntry.path] === undefined) {
+          if (e.key === " " && currentEntry.isDir && c.dirSizes[currentEntry.path] === undefined) {
             c.measureDirSize(currentEntry.path);
           }
           c.setCursor(activePane, Math.min(Math.max(0, totalRows - 1), currentIdx + 1));

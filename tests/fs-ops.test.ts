@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   calculateDirSize,
+  cancelDirSize,
   chmodEntry,
   copyEntries,
   createFile,
@@ -129,5 +130,28 @@ describe("fs-ops", () => {
     const props = await getEntryProperties(f1, false);
     expect(props.octalMode).toBe("755");
     expect(props.modeString).toBe("-rwxr-xr-x");
+  });
+
+  test("calculateDirSize deduplicates hardlinks, ignores symlink loops, and supports cancellation", async () => {
+    const folder = join(root, "left", "links");
+    mkdirSync(join(folder, "sub"), { recursive: true });
+    const orig = join(folder, "orig.bin");
+    writeFileSync(orig, "0123456789");
+    linkSync(orig, join(folder, "hardlink.bin"));
+    // Nested symlink pointing back to parent directory must not loop infinitely.
+    symlinkSync(folder, join(folder, "sub", "loop"));
+
+    const totals = await calculateDirSize(folder);
+    expect(totals.size).toBeGreaterThanOrEqual(10);
+    // Hardlinked file is counted only once (plus the small symlink itself, which is not descended into).
+    expect(totals.files).toBe(2);
+    expect(totals.folders).toBe(1);
+
+    // Pre-cancelled calcId aborts immediately without scanning.
+    const calcId = `cancel-test-${Date.now()}`;
+    expect(cancelDirSize(calcId)).toBe(false);
+    const aborted = await calculateDirSize(folder, calcId);
+    expect(aborted.cancelled).toBe(true);
+    expect(aborted.size).toBe(0);
   });
 });

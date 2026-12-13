@@ -1,7 +1,10 @@
 import { cp, lstat, mkdir, mkdtemp, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import type { ArchiveFormat, ArchiveLocation, DirectoryListing, FileEntry, SortDir, SortField } from "./model.ts";
+import type { ArchiveFormat, ArchiveLocation, DirectoryListing, DirSizeResult, FileEntry, SortDir, SortField } from "./model.ts";
+import { sortEntries } from "./sort.ts";
+
+export { sortEntries };
 
 const ARCHIVE_SUFFIXES = [".tar.gz", ".tar.bz2", ".tar.xz", ".tgz", ".tbz2", ".txz", ".tar", ".zip"] as const;
 export const ARCHIVE_SEP = "::";
@@ -252,27 +255,35 @@ export function extensionOf(name: string, isDir: boolean): string {
   return name.slice(dot + 1).toLowerCase();
 }
 
-export function sortEntries(entries: FileEntry[], sortField: SortField, sortDir: SortDir): FileEntry[] {
-  const dirFactor = sortDir === "asc" ? 1 : -1;
-  return [...entries].sort((a, b) => {
-    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-    let cmp = 0;
-    switch (sortField) {
-      case "name":
-        cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
-        break;
-      case "ext":
-        cmp = a.ext.localeCompare(b.ext, undefined, { sensitivity: "base" }) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
-        break;
-      case "size":
-        cmp = a.size - b.size || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
-        break;
-      case "mtime":
-        cmp = a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
-        break;
+export async function calculateArchiveDirSize(archivePath: string, innerPath: string): Promise<DirSizeResult> {
+  const toc = await readArchiveToc(archivePath);
+  const normalized = normalizeInnerPath(innerPath);
+  const prefix = normalized ? `${normalized}/` : "";
+  let size = 0;
+  let files = 0;
+  const folderSet = new Set<string>();
+
+  for (const item of toc) {
+    if (item.unsafe) continue;
+    if (prefix && !item.innerPath.startsWith(prefix)) continue;
+    const rest = prefix ? item.innerPath.slice(prefix.length) : item.innerPath;
+    if (!rest) continue;
+
+    const parts = rest.split("/");
+    const dirDepth = item.isDir ? parts.length : parts.length - 1;
+    let acc = "";
+    for (let i = 0; i < dirDepth; i++) {
+      acc = acc ? `${acc}/${parts[i]}` : parts[i]!;
+      folderSet.add(acc);
     }
-    return cmp * dirFactor;
-  });
+
+    if (!item.isDir) {
+      files++;
+      size += item.size;
+    }
+  }
+
+  return { size, files, folders: folderSet.size };
 }
 
 export async function listArchiveDirectory(

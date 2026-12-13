@@ -11,7 +11,7 @@ import {
   readArchiveFileBytes,
   unpackArchive,
 } from "../commander/archives.ts";
-import { copyEntries } from "../commander/fs-ops.ts";
+import { calculateDirSize, copyEntries } from "../commander/fs-ops.ts";
 
 let root: string;
 
@@ -40,6 +40,11 @@ describe("archives", () => {
 
       const sub = await listArchiveDirectory(archivePath, "nested", true, "name", "asc");
       expect(sub.entries.map((e) => e.name)).toEqual(["deep.txt"]);
+
+      const nestedSize = await calculateDirSize(`${archivePath}::nested`);
+      expect(nestedSize).toEqual({ size: "deep value".length, files: 1, folders: 0 });
+      const rootSize = await calculateDirSize(`${archivePath}::`);
+      expect(rootSize).toEqual({ size: "hello archive".length + "deep value".length, files: 2, folders: 1 });
 
       const bytes = await readArchiveFileBytes(archivePath, "nested/deep.txt");
       expect(new TextDecoder().decode(bytes)).toBe("deep value");

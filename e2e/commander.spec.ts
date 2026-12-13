@@ -61,6 +61,58 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     expect(helpBtnBox!.x + helpBtnBox!.width).toBeLessThanOrEqual(toolbarBox!.x + toolbarBox!.width + 1);
   });
 
+  await test.step("calculates folder sizes via toolbar button, Alt+Shift+Enter, and context menu, and sorts folders by size", async () => {
+    const leftPane = pane(page, "left");
+    await expect(leftPane.locator('[data-entry-name="docs"] .cell-size')).toHaveText("<DIR>");
+    await expect(leftPane.locator('[data-entry-name="media"] .cell-size')).toHaveText("<DIR>");
+    await expect(leftPane.locator('[data-entry-name="src"] .cell-size')).toHaveText("<DIR>");
+
+    // Toolbar button calculates all folder sizes in the active pane (docs=15 B, src=65 B, media=150 B)
+    await tab(page).locator(".toolbar").getByRole("button", { name: "Folder sizes" }).click();
+    await expect(toast(page)).toContainText("Calculated 3 folder sizes (230 B)");
+    await expect(leftPane.locator('[data-entry-name="docs"] .cell-size')).toHaveText("15 B");
+    await expect(leftPane.locator('[data-entry-name="src"] .cell-size')).toHaveText("65 B");
+    await expect(leftPane.locator('[data-entry-name="media"] .cell-size')).toHaveText("150 B");
+    await expect(leftPane.locator('[data-entry-name="src"] .cell-size')).toHaveAttribute("title", /2 files, 0 subfolders/);
+    await expect(leftPane.locator(".pane-footer")).toContainText("470 B");
+
+    // Sorting by Size uses the calculated folder sizes (asc: docs < src < media; desc: media > src > docs)
+    await leftPane.locator(".col-hdr.col-size").click();
+    await expect(leftPane.locator(".entry-row.is-dir").first()).toHaveAttribute("data-entry-name", "docs");
+    const ascDirs = await leftPane.locator(".entry-row.is-dir").evaluateAll((els) => els.map((el) => el.getAttribute("data-entry-name")));
+    expect(ascDirs).toEqual(["docs", "src", "media"]);
+
+    await leftPane.locator(".col-hdr.col-size").click();
+    await expect(leftPane.locator(".entry-row.is-dir").first()).toHaveAttribute("data-entry-name", "media");
+    const descDirs = await leftPane.locator(".entry-row.is-dir").evaluateAll((els) => els.map((el) => el.getAttribute("data-entry-name")));
+    expect(descDirs).toEqual(["media", "src", "docs"]);
+
+    // Restore Name sort
+    await leftPane.locator(".col-hdr.col-name").click();
+
+    // Manual refresh resets cached folder sizes back to <DIR>, then Alt+Shift+Enter recalculates all
+    await tab(page).locator(".toolbar").getByRole("button", { name: "Refresh" }).click();
+    await expect(leftPane.locator('[data-entry-name="src"] .cell-size')).toHaveText("<DIR>");
+    await leftPane.locator('[data-entry-name="src"]').click();
+    await page.keyboard.press("Alt+Shift+Enter");
+    await expect(leftPane.locator('[data-entry-name="docs"] .cell-size')).toHaveText("15 B");
+    await expect(leftPane.locator('[data-entry-name="src"] .cell-size')).toHaveText("65 B");
+    await expect(leftPane.locator('[data-entry-name="media"] .cell-size')).toHaveText("150 B");
+
+    // Refresh again, then calculate a single folder via context menu
+    await tab(page).locator(".toolbar").getByRole("button", { name: "Refresh" }).click();
+    await expect(leftPane.locator('[data-entry-name="src"] .cell-size')).toHaveText("<DIR>");
+    await leftPane.locator('[data-entry-name="src"]').click({ button: "right" });
+    await tab(page).getByRole("menu").getByRole("button", { name: /Calculate folder size/ }).click();
+    await expect(leftPane.locator('[data-entry-name="src"] .cell-size')).toHaveText("65 B");
+    await expect(leftPane.locator('[data-entry-name="docs"] .cell-size')).toHaveText("<DIR>");
+
+    // Shortcuts help modal documents Alt+Shift+Enter
+    await tab(page).locator(".toolbar").getByRole("button", { name: "Shortcuts" }).click();
+    await expect(dialog(page)).toContainText("Alt+Shift+Enter");
+    await dialog(page).getByRole("button", { name: "Close" }).click();
+  });
+
   await test.step("renders HTML preview with inlined audio, plays MP3 inline, and supports Quick View (Ctrl+Q)", async () => {
     await pane(page, "left").locator('[data-entry-name="media"]').dblclick();
     await expect(pane(page, "left").locator('[data-entry-name="index.html"]')).toBeVisible();
@@ -271,6 +323,7 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     const winFrame = winPage.frameLocator(".canvas-frame iframe");
     await expect(winFrame.locator('.pane[data-pane="left"]')).toBeVisible();
     await expect(winFrame.locator('.pane[data-pane="right"]')).toBeVisible();
+    await expect(winFrame.locator(".toolbar").getByRole("button", { name: "Folder sizes" })).toBeVisible();
     await expect(winFrame.locator(".toolbar").getByRole("button", { name: "Open as workspace" })).toBeVisible();
     await winPage.close();
   });

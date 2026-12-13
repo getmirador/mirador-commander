@@ -6,6 +6,7 @@ import { packArchive, unpackArchive } from "./archives.ts";
 import { compareDirectories } from "./compare.ts";
 import {
   calculateDirSize,
+  cancelDirSize,
   chmodEntry,
   copyEntries,
   createFile,
@@ -311,7 +312,10 @@ export async function handleCommanderAction(rawAction: unknown, options: ScopeOp
       return { ok: true };
 
     case "dir-size":
-      return calculateDirSize(action.path);
+      return calculateDirSize(action.path, action.calcId);
+
+    case "dir-size-cancel":
+      return { cancelled: cancelDirSize(action.calcId) };
 
     case "search":
       return searchFiles(action.query);

@@ -159,5 +159,22 @@ describe("host integration", () => {
     expect(afterSave.lastSavedBy).toBe("view-abc");
     expect(afterSave.revision).toBeGreaterThan(updatedState.revision);
     expect(afterSave.panes.right.tabs.every((t) => !t.virtualSearch)).toBe(true);
+
+    // dir-size and dir-size-cancel host actions
+    const measured = (await host.workspaceTab!.action!({ kind: "dir-size", path: subDir }, tabCtx)) as {
+      size: number;
+      files: number;
+      folders: number;
+    };
+    expect(measured).toEqual({ size: "export const x = 1;\n".length, files: 1, folders: 0 });
+
+    const calcId = `host-cancel-${Date.now()}`;
+    await host.workspaceTab!.action!({ kind: "dir-size-cancel", calcId }, tabCtx);
+    const cancelled = (await host.workspaceTab!.action!({ kind: "dir-size", path: subDir, calcId }, tabCtx)) as {
+      size: number;
+      cancelled?: boolean;
+    };
+    expect(cancelled.cancelled).toBe(true);
+    expect(cancelled.size).toBe(0);
   });
 });

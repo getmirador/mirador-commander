@@ -15,11 +15,14 @@ interface ContextMenuProps {
   canOpenWorkspace: boolean;
   /** Paths that batch actions (Copy/Move/Delete/Pack/Multi-Rename/Chat) will operate on. */
   targetPaths: string[];
+  /** Subset of `targetPaths` that are directories. */
+  targetDirPaths: string[];
   onClose(): void;
   onView(path: string): void;
   onEdit(path: string): void;
   onOpenExternal(path: string, how: "open" | "reveal"): void;
   onOpenWorkspace(path: string): void;
+  onCalculateDirSizes(paths?: string[]): void;
   onUnpack(archivePath: string): void;
   onCopy(paths: string[]): void;
   onMove(paths: string[]): void;
@@ -42,11 +45,13 @@ export function ContextMenu({
   inWorkspaceTab,
   canOpenWorkspace,
   targetPaths,
+  targetDirPaths,
   onClose,
   onView,
   onEdit,
   onOpenExternal,
   onOpenWorkspace,
+  onCalculateDirSizes,
   onUnpack,
   onCopy,
   onMove,
@@ -105,12 +110,24 @@ export function ContextMenu({
       style={{ left: pos.left, top: pos.top }}
       onClick={onClose}
     >
-      {entry && entry.isDir && !inArchive && canOpenWorkspace && (
+      {entry && ((entry.isDir && !inArchive && canOpenWorkspace) || targetDirPaths.length > 0) && (
         <>
-          <button type="button" className="context-item" onClick={() => onOpenWorkspace(entry.path)}>
-            <span>Open as workspace</span>
-            <span className="context-kbd">Ctrl+Shift+O</span>
-          </button>
+          {entry.isDir && !inArchive && canOpenWorkspace && (
+            <button type="button" className="context-item" onClick={() => onOpenWorkspace(entry.path)}>
+              <span>Open as workspace</span>
+              <span className="context-kbd">Ctrl+Shift+O</span>
+            </button>
+          )}
+          {targetDirPaths.length > 0 && (
+            <button type="button" className="context-item" onClick={() => onCalculateDirSizes(targetDirPaths)}>
+              <span>
+                {targetDirPaths.length > 1
+                  ? `Calculate folder sizes (${targetDirPaths.length})`
+                  : "Calculate folder size"}
+              </span>
+              <span className="context-kbd">Space</span>
+            </button>
+          )}
           <div className="context-sep" />
         </>
       )}
@@ -197,21 +214,30 @@ export function ContextMenu({
           </button>
         </>
       )}
-      {!entry && !activeTab.virtualSearch && !activeTab.path.includes("::") && (
+      {!entry && (
         <>
-          <button type="button" className="context-item" onClick={onMkdir}>
-            <span>New folder</span>
-            <span className="context-kbd">F7</span>
+          {!activeTab.virtualSearch && !activeTab.path.includes("::") && (
+            <>
+              <button type="button" className="context-item" onClick={onMkdir}>
+                <span>New folder</span>
+                <span className="context-kbd">F7</span>
+              </button>
+              <button type="button" className="context-item" onClick={onMkfile}>
+                <span>New file</span>
+                <span className="context-kbd">Shift+F4</span>
+              </button>
+              <button type="button" className="context-item" onClick={onMirror}>
+                <span>Mirror folder to other pane</span>
+                <span className="context-kbd">Alt+=</span>
+              </button>
+              <div className="context-sep" />
+            </>
+          )}
+          <button type="button" className="context-item" onClick={() => onCalculateDirSizes()}>
+            <span>Calculate all folder sizes</span>
+            <span className="context-kbd">Alt+Shift+Enter</span>
           </button>
-          <button type="button" className="context-item" onClick={onMkfile}>
-            <span>New file</span>
-            <span className="context-kbd">Shift+F4</span>
-          </button>
-          <button type="button" className="context-item" onClick={onMirror}>
-            <span>Mirror folder to other pane</span>
-            <span className="context-kbd">Alt+=</span>
-          </button>
-          {canOpenWorkspace && (
+          {!activeTab.virtualSearch && !activeTab.path.includes("::") && canOpenWorkspace && (
             <>
               <div className="context-sep" />
               <button type="button" className="context-item" onClick={() => onOpenWorkspace(activeTab.path)}>

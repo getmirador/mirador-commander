@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { DirectoryListing, FileEntry, PaneId, PaneState, PaneTabState, SortField } from "../commander/model.ts";
+import type { DirectoryListing, DirSizeResult, FileEntry, PaneId, PaneState, PaneTabState, SortField } from "../commander/model.ts";
 import { matchesPattern } from "../commander/pattern.ts";
+import { sortEntries } from "../commander/sort.ts";
 import { buildBreadcrumbs, formatDate, formatSize } from "./bridge.ts";
 import {
   ArrowLeftIcon,
@@ -32,7 +33,9 @@ export interface PaneViewProps {
   loading: boolean;
   selected: Set<string>;
   cursorIndex: number;
-  dirSizes: Record<string, number>;
+  dirSizes: Record<string, DirSizeResult>;
+  calculatingPaths: ReadonlySet<string>;
+  calculatingPane: boolean;
   filterOpen: boolean;
   filterText: string;
   editingPath: boolean;
@@ -59,13 +62,25 @@ export interface PaneViewProps {
   onReturnFocus(): void;
 }
 
-export function visibleEntriesOf(listing: DirectoryListing | null, tab: PaneTabState, filterText: string): FileEntry[] {
+export function visibleEntriesOf(
+  listing: DirectoryListing | null,
+  tab: PaneTabState,
+  filterText: string,
+  dirSizes?: Record<string, DirSizeResult>,
+): FileEntry[] {
   const raw = tab.virtualSearch ? tab.virtualSearch.entries : (listing?.entries ?? []);
   const q = filterText.trim();
-  if (!q) return raw;
-  const hasWildcard = q.includes("*") || q.includes("?") || q.includes(";");
-  const lower = q.toLowerCase();
-  return raw.filter((entry) => (hasWildcard ? matchesPattern(entry.name, q) : entry.name.toLowerCase().includes(lower)));
+  const filtered = !q
+    ? raw
+    : (() => {
+        const hasWildcard = q.includes("*") || q.includes("?") || q.includes(";");
+        const lower = q.toLowerCase();
+        return raw.filter((entry) => (hasWildcard ? matchesPattern(entry.name, q) : entry.name.toLowerCase().includes(lower)));
+      })();
+  if (tab.sortField === "size" || tab.virtualSearch) {
+    return sortEntries(filtered, tab.sortField, tab.sortDir, dirSizes);
+  }
+  return filtered;
 }
 
 export function hasParentRow(listing: DirectoryListing | null, tab: PaneTabState): boolean {
@@ -84,6 +99,8 @@ export function PaneView(props: PaneViewProps) {
     selected,
     cursorIndex,
     dirSizes,
+    calculatingPaths,
+    calculatingPane,
     filterOpen,
     filterText,
     editingPath,
@@ -153,7 +170,7 @@ export function PaneView(props: PaneViewProps) {
     return () => ro.disconnect();
   }, []);
 
-  const entries = useMemo(() => visibleEntriesOf(listing, tab, filterText), [listing, tab, filterText]);
+  const entries = useMemo(() => visibleEntriesOf(listing, tab, filterText, dirSizes), [listing, tab, filterText, dirSizes]);
   const showParent = hasParentRow(listing, tab);
   const totalRows = entries.length + (showParent ? 1 : 0);
   const virtualized = totalRows > VIRTUALIZE_THRESHOLD;
@@ -183,7 +200,7 @@ export function PaneView(props: PaneViewProps) {
     let folderCount = 0;
     let fileCount = 0;
     for (const entry of entries) {
-      const sz = entry.isDir ? (dirSizes[entry.path] ?? 0) : entry.size;
+      const sz = entry.isDir ? (dirSizes[entry.path]?.size ?? 0) : entry.size;
       if (entry.isDir) folderCount++;
       else fileCount++;
       totalBytes += sz;
@@ -477,6 +494,14 @@ export function PaneView(props: PaneViewProps) {
           const isCursor = cursorIndex === rowIndex;
           const isMarked = selected.has(entry.path);
           const computedDirSize = dirSizes[entry.path];
+          const isCalculatingDir = entry.isDir && calculatingPaths.has(entry.path);
+          const sizeTitle = entry.isDir
+            ? isCalculatingDir
+              ? "Calculating folder size…"
+              : computedDirSize !== undefined
+                ? `${formatSize(computedDirSize.size)} (${computedDirSize.size.toLocaleString()} bytes) · ${computedDirSize.files} file${computedDirSize.files === 1 ? "" : "s"}, ${computedDirSize.folders} subfolder${computedDirSize.folders === 1 ? "" : "s"}`
+                : undefined
+            : undefined;
 
           return (
             <div
@@ -528,8 +553,17 @@ export function PaneView(props: PaneViewProps) {
                 </span>
               </span>
               <span className="cell-ext">{entry.ext}</span>
-              <span className={`cell-size ${entry.isDir && computedDirSize === undefined ? "dir-tag" : ""}`}>
-                {entry.isDir ? (computedDirSize !== undefined ? formatSize(computedDirSize) : "<DIR>") : formatSize(entry.size)}
+              <span
+                className={`cell-size ${entry.isDir && computedDirSize === undefined ? "dir-tag" : ""} ${isCalculatingDir ? "dir-calculating" : ""}`}
+                title={sizeTitle}
+              >
+                {entry.isDir
+                  ? computedDirSize !== undefined
+                    ? formatSize(computedDirSize.size)
+                    : isCalculatingDir
+                      ? "…"
+                      : "<DIR>"
+                  : formatSize(entry.size)}
               </span>
               <span className="cell-date">{formatDate(entry.mtimeMs)}</span>
             </div>
@@ -612,6 +646,7 @@ export function PaneView(props: PaneViewProps) {
           )}
         </span>
         <span className="footer-badges">
+          {calculatingPane && <span className="pill accent">Calculating sizes…</span>}
           {tab.showHidden && <span className="pill">Hidden</span>}
           {inArchive && <span className="pill accent">Archive</span>}
           {isVirtualSearch && (

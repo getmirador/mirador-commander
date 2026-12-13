@@ -103,6 +103,13 @@ export const CompareIcon = () => (
   <svg {...S}><rect x="3" y="4" width="7" height="16" rx="1" /><rect x="14" y="4" width="7" height="16" rx="1" /></svg>
 );
 
+export const DirSizeIcon = () => (
+  <svg {...S}>
+    <path d="M21.21 15.89A10 10 0 1 1 8 2.83" />
+    <path d="M22 12A10 10 0 0 0 12 2v10z" />
+  </svg>
+);
+
 export const SearchIcon = () => (
   <svg {...S}><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.35-4.35" /></svg>
 );

@@ -8,6 +8,7 @@ import type {
   ConflictPolicy,
   DeleteResult,
   DirectoryListing,
+  DirSizeResult,
   FileEntry,
   MultiRenameApplyResult,
   PaneId,
@@ -20,7 +21,7 @@ import type {
 } from "../commander/model.ts";
 import { matchesPattern } from "../commander/pattern.ts";
 import { resolveQuickSearch } from "../commander/quick-search.ts";
-import { basenameOf, failureText, parentOf, sendAction } from "./bridge.ts";
+import { basenameOf, failureText, formatSize, parentOf, sendAction } from "./bridge.ts";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu.tsx";
 import {
   AskAgentDialog,
@@ -44,6 +45,21 @@ import viewStyles from "./view.css" with { type: "text" };
 
 const TOAST_MS = 6000;
 const FOCUS_REFRESH_COOLDOWN_MS = 1500;
+const DIR_SIZE_CONCURRENCY = 4;
+
+interface DirSizeRun {
+  calcId: string;
+  cancelled: boolean;
+  pending: Set<string>;
+}
+
+function pathOverlaps(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const aPrefix = a.endsWith("/") ? a : `${a}/`;
+  const bPrefix = b.endsWith("/") ? b : `${b}/`;
+  return b.startsWith(aPrefix) || a.startsWith(bPrefix);
+}
 
 type ActiveDialog =
   | { kind: "copy"; sources: string[]; destDir: string }
@@ -99,7 +115,12 @@ function CommanderApp() {
   const [loadingPane, setLoadingPane] = useState<Record<PaneId, boolean>>({ left: false, right: false });
   const [selections, setSelections] = useState<Record<PaneId, Set<string>>>({ left: new Set(), right: new Set() });
   const [cursors, setCursors] = useState<Record<PaneId, number>>({ left: 0, right: 0 });
-  const [dirSizes, setDirSizes] = useState<Record<string, number>>({});
+  const [dirSizes, setDirSizes] = useState<Record<string, DirSizeResult>>({});
+  const [calculatingPane, setCalculatingPane] = useState<Record<PaneId, boolean>>({ left: false, right: false });
+  const [calculatingCounts, setCalculatingCounts] = useState<Record<string, number>>({});
+  const calculatingPaths = useMemo(() => new Set(Object.keys(calculatingCounts)), [calculatingCounts]);
+  const dirSizeRunsRef = useRef<Record<PaneId, DirSizeRun | null>>({ left: null, right: null });
+  const dirSizeSeqRef = useRef<number>(0);
   const [filters, setFilters] = useState<Record<PaneId, { open: boolean; text: string }>>({
     left: { open: false, text: "" },
     right: { open: false, text: "" },
@@ -259,12 +280,12 @@ function CommanderApp() {
   }, [rightTab?.path, rightTab?.showHidden, rightTab?.sortField, rightTab?.sortDir, rightTab?.virtualSearch]);
 
   const visibleLeft = useMemo(
-    () => (leftTab ? visibleEntriesOf(listings.left, leftTab, filters.left.text) : []),
-    [listings.left, leftTab, filters.left.text],
+    () => (leftTab ? visibleEntriesOf(listings.left, leftTab, filters.left.text, dirSizes) : []),
+    [listings.left, leftTab, filters.left.text, dirSizes],
   );
   const visibleRight = useMemo(
-    () => (rightTab ? visibleEntriesOf(listings.right, rightTab, filters.right.text) : []),
-    [listings.right, rightTab, filters.right.text],
+    () => (rightTab ? visibleEntriesOf(listings.right, rightTab, filters.right.text, dirSizes) : []),
+    [listings.right, rightTab, filters.right.text, dirSizes],
   );
 
   // Clamp cursors whenever visible row counts shrink (filtering, deleting, external refresh).
@@ -281,6 +302,158 @@ function CommanderApp() {
 
   const visibleFor = (paneId: PaneId) => (paneId === "left" ? visibleLeft : visibleRight);
   const tabFor = (paneId: PaneId) => (paneId === "left" ? leftTab : rightTab);
+
+  const adjustCalculating = useCallback((paths: Iterable<string>, delta: 1 | -1) => {
+    setCalculatingCounts((prev) => {
+      let next: Record<string, number> | null = null;
+      for (const path of paths) {
+        const cur = (next ?? prev)[path] ?? 0;
+        const updated = cur + delta;
+        if (!next) next = { ...prev };
+        if (updated <= 0) delete next[path];
+        else next[path] = updated;
+      }
+      return next ?? prev;
+    });
+  }, []);
+
+  const invalidateDirSizes = useCallback((paths: string[]) => {
+    const targets = paths.filter(Boolean);
+    if (targets.length === 0) return;
+    setDirSizes((prev) => {
+      let next: Record<string, DirSizeResult> | null = null;
+      for (const key of Object.keys(prev)) {
+        if (targets.some((t) => pathOverlaps(key, t))) {
+          if (!next) next = { ...prev };
+          delete next[key];
+        }
+      }
+      return next ?? prev;
+    });
+  }, []);
+
+  const cancelPaneDirSizes = useCallback(
+    (paneId: PaneId, notify = false) => {
+      const run = dirSizeRunsRef.current[paneId];
+      if (!run) return;
+      run.cancelled = true;
+      dirSizeRunsRef.current[paneId] = null;
+      setCalculatingPane((prev) => (prev[paneId] ? { ...prev, [paneId]: false } : prev));
+      if (run.pending.size > 0) {
+        adjustCalculating(run.pending, -1);
+        run.pending.clear();
+      }
+      void sendAction({ kind: "dir-size-cancel", calcId: run.calcId }).catch(() => {});
+      if (notify) showToast("Stopped folder size calculation");
+    },
+    [adjustCalculating, showToast],
+  );
+
+  // Stop any host-side directory size walks if the view unmounts.
+  useEffect(() => {
+    return () => {
+      for (const side of ["left", "right"] as const) {
+        const run = dirSizeRunsRef.current[side];
+        if (run) {
+          run.cancelled = true;
+          dirSizeRunsRef.current[side] = null;
+          void sendAction({ kind: "dir-size-cancel", calcId: run.calcId }).catch(() => {});
+        }
+      }
+    };
+  }, []);
+
+  const measureSingleDirSize = useCallback(
+    (path: string) => {
+      adjustCalculating([path], 1);
+      void sendAction<DirSizeResult>({ kind: "dir-size", path })
+        .then((res) => {
+          if (!res.cancelled) {
+            setDirSizes((prev) => ({
+              ...prev,
+              [path]: { size: res.size, files: res.files, folders: res.folders },
+            }));
+          }
+        })
+        .catch(() => {})
+        .finally(() => adjustCalculating([path], -1));
+    },
+    [adjustCalculating],
+  );
+
+  const calculatePaneDirSizes = useCallback(
+    async (paneId: PaneId, explicitPaths?: string[]) => {
+      if (!explicitPaths && dirSizeRunsRef.current[paneId]) {
+        cancelPaneDirSizes(paneId, true);
+        return;
+      }
+
+      cancelPaneDirSizes(paneId, false);
+      const targetDirs = explicitPaths ?? visibleFor(paneId).filter((e) => e.isDir).map((e) => e.path);
+      if (targetDirs.length === 0) {
+        showToast("No folders to measure in this pane.");
+        return;
+      }
+
+      const calcId = `dirsize-${paneId}-${++dirSizeSeqRef.current}`;
+      const run: DirSizeRun = { calcId, cancelled: false, pending: new Set(targetDirs) };
+      dirSizeRunsRef.current[paneId] = run;
+      setCalculatingPane((prev) => ({ ...prev, [paneId]: true }));
+      adjustCalculating(targetDirs, 1);
+
+      let nextIndex = 0;
+      let measuredCount = 0;
+      let totalBytes = 0;
+
+      const worker = async () => {
+        while (!run.cancelled) {
+          const idx = nextIndex++;
+          if (idx >= targetDirs.length) return;
+          const path = targetDirs[idx]!;
+          try {
+            const res = await sendAction<DirSizeResult>({ kind: "dir-size", path, calcId });
+            if (!run.cancelled && !res.cancelled) {
+              measuredCount++;
+              totalBytes += res.size;
+              setDirSizes((prev) => ({
+                ...prev,
+                [path]: { size: res.size, files: res.files, folders: res.folders },
+              }));
+            }
+          } catch {
+            // Skip folders that disappeared or became unreadable mid-scan.
+          } finally {
+            if (run.pending.delete(path)) adjustCalculating([path], -1);
+          }
+        }
+      };
+
+      const workerCount = Math.min(DIR_SIZE_CONCURRENCY, targetDirs.length);
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+      if (dirSizeRunsRef.current[paneId] === run) {
+        dirSizeRunsRef.current[paneId] = null;
+        setCalculatingPane((prev) => (prev[paneId] ? { ...prev, [paneId]: false } : prev));
+      }
+      if (!run.cancelled && measuredCount > 0) {
+        showToast(`Calculated ${measuredCount} folder size${measuredCount === 1 ? "" : "s"} (${formatSize(totalBytes)})`);
+      }
+    },
+    [visibleLeft, visibleRight, cancelPaneDirSizes, adjustCalculating, showToast],
+  );
+
+  const refreshManual = useCallback(() => {
+    cancelPaneDirSizes("left", false);
+    cancelPaneDirSizes("right", false);
+    const listedDirs = [
+      ...(listings.left?.entries ?? []),
+      ...(listings.right?.entries ?? []),
+    ]
+      .filter((e) => e.isDir)
+      .map((e) => e.path);
+    invalidateDirSizes(listedDirs);
+    refreshBoth();
+  }, [cancelPaneDirSizes, listings.left, listings.right, invalidateDirSizes, refreshBoth]);
 
   const cursorEntryOf = (paneId: PaneId): FileEntry | null => {
     const tab = tabFor(paneId);
@@ -370,6 +543,7 @@ function CommanderApp() {
 
   const navigatePane = useCallback(
     (paneId: PaneId, nextPath: string, focusChildPath?: string) => {
+      cancelPaneDirSizes(paneId, false);
       setQuickSearch(null);
       pendingFocusPathRef.current[paneId] = focusChildPath ?? null;
       setSelections((prev) => ({ ...prev, [paneId]: new Set() }));
@@ -388,10 +562,11 @@ function CommanderApp() {
         };
       });
     },
-    [updateActiveTab],
+    [cancelPaneDirSizes, updateActiveTab],
   );
 
   const goBack = (paneId: PaneId) => {
+    cancelPaneDirSizes(paneId, false);
     setQuickSearch(null);
     setSelections((prev) => ({ ...prev, [paneId]: new Set() }));
     setCursors((prev) => ({ ...prev, [paneId]: 0 }));
@@ -404,6 +579,7 @@ function CommanderApp() {
   };
 
   const goForward = (paneId: PaneId) => {
+    cancelPaneDirSizes(paneId, false);
     setQuickSearch(null);
     setSelections((prev) => ({ ...prev, [paneId]: new Set() }));
     setCursors((prev) => ({ ...prev, [paneId]: 0 }));
@@ -443,6 +619,7 @@ function CommanderApp() {
   };
 
   const closeTab = (paneId: PaneId, tabId: string) => {
+    cancelPaneDirSizes(paneId, false);
     updatePanes((prev) => {
       const pane = prev[paneId];
       if (pane.tabs.length <= 1) return prev;
@@ -454,6 +631,7 @@ function CommanderApp() {
   };
 
   const selectTab = (paneId: PaneId, tabId: string) => {
+    cancelPaneDirSizes(paneId, false);
     setQuickSearch(null);
     setSelections((prev) => ({ ...prev, [paneId]: new Set() }));
     setCursors((prev) => ({ ...prev, [paneId]: 0 }));
@@ -478,6 +656,8 @@ function CommanderApp() {
   };
 
   const swapPanes = () => {
+    cancelPaneDirSizes("left", false);
+    cancelPaneDirSizes("right", false);
     updatePanes((prev) => ({ left: prev.right, right: prev.left }));
     setListings((prev) => ({ left: prev.right, right: prev.left }));
     setSelections((prev) => ({ left: prev.right, right: prev.left }));
@@ -551,6 +731,7 @@ function CommanderApp() {
       }
       setDialog(null);
       setSelections((prev) => ({ ...prev, [activePane]: new Set() }));
+      invalidateDirSizes([...sources, destDir, ...result.createdPaths]);
       refreshBoth();
       const verb = operation === "copy" ? "Copied" : "Moved";
       const skipText = result.skipped > 0 ? ` (${result.skipped} skipped)` : "";
@@ -583,6 +764,7 @@ function CommanderApp() {
       const res = await sendAction<DeleteResult>({ kind: "delete", paths, permanent });
       setDialog(null);
       setSelections((prev) => ({ ...prev, [activePane]: new Set() }));
+      invalidateDirSizes(paths);
       refreshBoth();
       const undo: UndoAction | undefined =
         !res.permanent && res.trashed.length > 0 ? { kind: "restore-trash", items: res.trashed } : undefined;
@@ -602,6 +784,11 @@ function CommanderApp() {
     try {
       await sendAction({ kind: "undo", undo });
       setToast(null);
+      invalidateDirSizes(
+        undo.kind === "restore-trash"
+          ? undo.items.map((item) => item.originalPath)
+          : undo.pairs.flatMap((pair) => [pair.from, pair.to]),
+      );
       refreshBoth();
       showToast(undo.kind === "restore-trash" ? "Restored from Trash" : "Reverted rename");
     } catch (err) {
@@ -806,6 +993,7 @@ function CommanderApp() {
     cursorEntry: cursorEntryOf(activePane),
     quickSearch,
     dirSizes,
+    calculatingActivePane: calculatingPane[activePane],
     activatePane,
     setCursor: (paneId, nextIdx) => setCursors((prev) => ({ ...prev, [paneId]: nextIdx })),
     toggleSelectRow,
@@ -827,11 +1015,9 @@ function CommanderApp() {
     goForward,
     openEntry,
     openInOppositePane,
-    measureDirSize: (path) => {
-      void sendAction<{ size: number }>({ kind: "dir-size", path })
-        .then((res) => setDirSizes((prev) => ({ ...prev, [path]: res.size })))
-        .catch(() => {});
-    },
+    measureDirSize: measureSingleDirSize,
+    calculateAllDirSizes: () => void calculatePaneDirSizes(activePane),
+    cancelDirSizes: () => cancelPaneDirSizes(activePane, true),
     openProperties: (path) => setDialog({ kind: "properties", path }),
     openHelp: () => setDialog({ kind: "help" }),
     triggerCompare: () => void triggerCompare(),
@@ -852,7 +1038,7 @@ function CommanderApp() {
     openHotlist: () => setDialog({ kind: "hotlist" }),
     toggleHidden,
     toggleQuickView: () => setQuickView((prev) => !prev),
-    refreshBoth,
+    refreshBoth: refreshManual,
     editPath: (paneId) => setEditingPathPane(paneId),
     newTab: (paneId) => newTab(paneId),
     closeActiveTab: (paneId) => {
@@ -897,6 +1083,8 @@ function CommanderApp() {
         selected={selections[side]}
         cursorIndex={cursors[side]}
         dirSizes={dirSizes}
+        calculatingPaths={calculatingPaths}
+        calculatingPane={calculatingPane[side]}
         filterOpen={filters[side].open}
         filterText={filters[side].text}
         editingPath={editingPathPane === side}
@@ -943,12 +1131,19 @@ function CommanderApp() {
     return [entry.path];
   })();
 
+  const contextMenuDirTargets = (() => {
+    if (!contextMenu?.entry) return [];
+    const entriesByPath = new Map(visibleFor(contextMenu.paneId).map((e) => [e.path, e]));
+    return contextMenuTargets.filter((p) => entriesByPath.get(p)?.isDir);
+  })();
+
   return (
     <div ref={shellRef} className="commander-shell" tabIndex={-1}>
       <Toolbar
         hostState={hostState}
         activeTab={activeTab}
         quickView={quickView}
+        calculatingDirSizes={calculatingPane[activePane]}
         canOpenWorkspace={canOpenWorkspace}
         workspaceTargetPath={workspaceTargetPath}
         onNavigate={(p) => navigatePane(activePane, p)}
@@ -956,11 +1151,12 @@ function CommanderApp() {
         onOpenHotlist={() => setDialog({ kind: "hotlist" })}
         onSwapPanes={swapPanes}
         onCompare={() => void triggerCompare()}
+        onCalculateDirSizes={() => void calculatePaneDirSizes(activePane)}
         onOpenSearch={() => setDialog({ kind: "search", rootPath: searchRootForActive })}
         onMultiRename={() => triggerMultiRename()}
         onToggleHidden={toggleHidden}
         onToggleQuickView={() => setQuickView((prev) => !prev)}
-        onRefresh={refreshBoth}
+        onRefresh={refreshManual}
         onAddToComposer={() => void addSelectedToComposer()}
         onAskAgent={() => openAskAgent()}
         onOpenHelp={() => setDialog({ kind: "help" })}
@@ -1014,11 +1210,13 @@ function CommanderApp() {
           inWorkspaceTab={inWorkspaceTab}
           canOpenWorkspace={canOpenWorkspace}
           targetPaths={contextMenuTargets}
+          targetDirPaths={contextMenuDirTargets}
           onClose={() => setContextMenu(null)}
           onView={(path) => setViewerOverlay({ path, mode: "view" })}
           onEdit={(path) => setViewerOverlay({ path, mode: "edit" })}
           onOpenExternal={(path, how) => openExternal(path, how)}
           onOpenWorkspace={(path) => openAsWorkspace(path)}
+          onCalculateDirSizes={(paths) => void calculatePaneDirSizes(contextMenu.paneId, paths)}
           onUnpack={(archivePath) => triggerUnpack(archivePath)}
           onCopy={(paths) => triggerCopyOrMove("copy", paths)}
           onMove={(paths) => triggerCopyOrMove("move", paths)}
@@ -1075,6 +1273,7 @@ function CommanderApp() {
               const res = await sendAction<{ path: string }>({ kind: "mkdir", parentDir: dialog.parentDir, name });
               pendingFocusPathRef.current[activePane] = res.path;
               setDialog(null);
+              invalidateDirSizes([dialog.parentDir, res.path]);
               refreshBoth();
               showToast(`Created folder ${name}`);
             } catch (err) {
@@ -1096,6 +1295,7 @@ function CommanderApp() {
             try {
               const res = await sendAction<{ path: string }>({ kind: "mkfile", parentDir: dialog.parentDir, name });
               setDialog(null);
+              invalidateDirSizes([dialog.parentDir, res.path]);
               refreshBoth();
               setViewerOverlay({ path: res.path, mode: "edit" });
             } catch (err) {
@@ -1119,6 +1319,7 @@ function CommanderApp() {
               const res = await sendAction<{ from: string; to: string }>({ kind: "rename", path: dialog.entry.path, newName });
               pendingFocusPathRef.current[activePane] = res.to;
               setDialog(null);
+              invalidateDirSizes([res.from, res.to]);
               refreshBoth();
               showToast(`Renamed to ${newName}`, false, { kind: "revert-rename", pairs: [res] });
             } catch (err) {
@@ -1189,6 +1390,7 @@ function CommanderApp() {
           onClose={() => setDialog(null)}
           onApplied={(result: MultiRenameApplyResult) => {
             setSelections((prev) => ({ ...prev, [activePane]: new Set() }));
+            invalidateDirSizes(result.pairs.flatMap((pair) => [pair.from, pair.to]));
             refreshBoth();
             showToast(
               `Renamed ${result.renamed} item${result.renamed === 1 ? "" : "s"}`,
@@ -1212,6 +1414,7 @@ function CommanderApp() {
                 format,
               });
               setDialog(null);
+              invalidateDirSizes([res.archivePath]);
               refreshBoth();
               showToast(`Packed ${res.count} item${res.count === 1 ? "" : "s"} into ${basenameOf(res.archivePath)}`);
             } catch (err) {
@@ -1237,6 +1440,7 @@ function CommanderApp() {
                 destDir,
               });
               setDialog(null);
+              invalidateDirSizes([destDir]);
               refreshBoth();
               showToast(`Unpacked ${res.extractedCount} entries into ${basenameOf(destDir)}`);
             } catch (err) {
@@ -1306,7 +1510,10 @@ function CommanderApp() {
           initialMode={viewerOverlay.mode}
           zIndex={110}
           onClose={() => setViewerOverlay(null)}
-          onSaved={() => refreshBoth()}
+          onSaved={() => {
+            invalidateDirSizes([viewerOverlay.path]);
+            refreshBoth();
+          }}
           onToast={(text, failed) => showToast(text, failed)}
         />
       )}

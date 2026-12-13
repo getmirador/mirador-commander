@@ -628,6 +628,7 @@ const SHORTCUTS: [string, string][] = [
   ["Enter", "Open folder, enter archive, or view file"],
   ["Backspace", "Parent folder (focusing exited folder) or exit archive"],
   ["Space / Insert", "Toggle selection (Space on folder calculates size)"],
+  ["Alt+Shift+Enter", "Calculate sizes of all folders in active pane (Esc to stop)"],
   ["+ / - / *", "Select by pattern / Unselect by pattern / Invert selection"],
   ["Ctrl/Cmd+A", "Select all entries"],
   ["Ctrl/Cmd+Shift+C", "Copy selected path(s) to clipboard"],

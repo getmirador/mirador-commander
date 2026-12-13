@@ -3,6 +3,7 @@ import { chmod, cp, lstat, mkdir, readdir, readlink, rename, rm, stat, writeFile
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import {
+  calculateArchiveDirSize,
   extensionOf,
   extractArchiveSubtree,
   isArchiveFilename,
@@ -16,6 +17,7 @@ import type {
   ConflictPolicy,
   DeleteResult,
   DirectoryListing,
+  DirSizeResult,
   EntryProperties,
   FileEntry,
   SortDir,
@@ -399,36 +401,131 @@ export async function restoreTrashed(items: TrashedItem[]): Promise<number> {
   return restored;
 }
 
-export async function calculateDirSize(dirPath: string): Promise<{ size: number; files: number; folders: number }> {
+const STAT_BATCH_SIZE = 32;
+const MAX_CANCELLED_CALC_IDS = 64;
+
+interface ActiveDirSizeCalc {
+  controller: AbortController;
+  active: number;
+}
+
+const activeDirSizeCalcs = new Map<string, ActiveDirSizeCalc>();
+const cancelledCalcIds = new Set<string>();
+
+function rememberCancelledCalcId(calcId: string) {
+  cancelledCalcIds.delete(calcId);
+  cancelledCalcIds.add(calcId);
+  while (cancelledCalcIds.size > MAX_CANCELLED_CALC_IDS) {
+    const oldest = cancelledCalcIds.keys().next().value;
+    if (oldest !== undefined) cancelledCalcIds.delete(oldest);
+  }
+}
+
+export function cancelDirSize(calcId: string): boolean {
+  rememberCancelledCalcId(calcId);
+  const existing = activeDirSizeCalcs.get(calcId);
+  if (!existing) return false;
+  existing.controller.abort();
+  return true;
+}
+
+export async function calculateDirSize(dirPath: string, calcId?: string): Promise<DirSizeResult> {
+  if (calcId && cancelledCalcIds.has(calcId)) {
+    return { size: 0, files: 0, folders: 0, cancelled: true };
+  }
+
+  const archive = parseArchivePath(dirPath);
+  if (archive) {
+    return calculateArchiveDirSize(expandPath(archive.archivePath), archive.innerPath);
+  }
+
+  let calcEntry: ActiveDirSizeCalc | undefined;
+  if (calcId) {
+    calcEntry = activeDirSizeCalcs.get(calcId);
+    if (!calcEntry) {
+      calcEntry = { controller: new AbortController(), active: 0 };
+      activeDirSizeCalcs.set(calcId, calcEntry);
+    }
+    calcEntry.active++;
+  }
+  const signal = calcEntry?.controller.signal;
+
   let size = 0;
   let files = 0;
   let folders = 0;
-  const stack: string[] = [expandPath(dirPath)];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    let entries;
-    try {
-      entries = await readdir(current, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      const full = join(current, entry.name);
+  let cancelled = false;
+  const seenHardlinks = new Set<string>();
+
+  try {
+    const stack: string[] = [expandPath(dirPath)];
+    while (stack.length > 0) {
+      if (signal?.aborted) {
+        cancelled = true;
+        break;
+      }
+      const current = stack.pop()!;
+      let entries;
       try {
-        const st = await lstat(full);
-        if (st.isDirectory()) {
+        entries = await readdir(current, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+
+      const toStat: string[] = [];
+      for (const entry of entries) {
+        const full = join(current, entry.name);
+        if (entry.isDirectory()) {
           folders++;
           stack.push(full);
         } else {
-          files++;
-          size += st.size;
+          toStat.push(full);
         }
-      } catch {
-        // Skip unreadable entries.
+      }
+
+      for (let i = 0; i < toStat.length; i += STAT_BATCH_SIZE) {
+        if (signal?.aborted) {
+          cancelled = true;
+          break;
+        }
+        const batch = toStat.slice(i, i + STAT_BATCH_SIZE);
+        const results = await Promise.all(
+          batch.map(async (full) => {
+            try {
+              return { full, st: await lstat(full) };
+            } catch {
+              return null;
+            }
+          }),
+        );
+        for (const item of results) {
+          if (!item) continue;
+          const { full, st } = item;
+          if (st.isDirectory()) {
+            folders++;
+            stack.push(full);
+          } else {
+            if (st.nlink > 1) {
+              const inodeKey = `${st.dev}:${st.ino}`;
+              if (seenHardlinks.has(inodeKey)) continue;
+              seenHardlinks.add(inodeKey);
+            }
+            files++;
+            size += st.size;
+          }
+        }
+      }
+      if (cancelled) break;
+    }
+  } finally {
+    if (calcId && calcEntry) {
+      calcEntry.active--;
+      if (calcEntry.active <= 0 && activeDirSizeCalcs.get(calcId) === calcEntry) {
+        activeDirSizeCalcs.delete(calcId);
       }
     }
   }
-  return { size, files, folders };
+
+  return cancelled ? { size, files, folders, cancelled: true } : { size, files, folders };
 }
 
 export async function getEntryProperties(rawPath: string, computeDirSize = false): Promise<EntryProperties> {
