@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PreviewData } from "../commander/model.ts";
 import { failureText, formatSize, sendAction } from "./bridge.ts";
+import { formatJson } from "./json-format.ts";
 import { ArrowLeftIcon, CloseIcon, ExternalLinkIcon } from "./icons.tsx";
 import { extractMarkdownHeadings, markdownStats, MarkdownViewer, parseFrontmatter } from "./MarkdownViewer.tsx";
 import { Modal } from "./Modal.tsx";
@@ -25,6 +26,7 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
   const [showOutline, setShowOutline] = useState<boolean | null>(null);
   const [splitEditPreview, setSplitEditPreview] = useState(false);
   const [wrap, setWrap] = useState(false);
+  const [formatted, setFormatted] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
 
   useEffect(() => {
@@ -94,9 +96,17 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
     data.text !== undefined &&
     (data.kind === "text" || ((data.kind === "markdown" || data.kind === "html") && !rendered));
 
+  const isJsonFile = data?.language === "json";
+  const canTryFormat = isJsonFile && isSourceTextVisible && !data?.truncated;
+  const formattedJson = useMemo(
+    () => (canTryFormat && data?.text !== undefined ? formatJson(data.text) : null),
+    [canTryFormat, data?.text],
+  );
+  const shownData = data && formatted && formattedJson !== null ? { ...data, text: formattedJson } : data;
+
   const findMatchCount = useMemo(
-    () => (isSourceTextVisible ? countFindMatches(data?.text, findQuery) : 0),
-    [isSourceTextVisible, data?.text, findQuery],
+    () => (isSourceTextVisible ? countFindMatches(shownData?.text, findQuery) : 0),
+    [isSourceTextVisible, shownData?.text, findQuery],
   );
 
   useEffect(() => {
@@ -180,7 +190,7 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
   };
 
   const copyContent = async () => {
-    const text = mode === "edit" ? draft : (data?.text ?? data?.hexLines?.join("\n") ?? "");
+    const text = mode === "edit" ? draft : (shownData?.text ?? data?.hexLines?.join("\n") ?? "");
     try {
       await navigator.clipboard.writeText(text);
       onToast("Copied to clipboard");
@@ -251,6 +261,17 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
       )}
       {isSourceTextVisible && (
         <>
+          {isJsonFile && (
+            <button
+              type="button"
+              className={`btn btn-sm ${formatted && formattedJson !== null ? "btn-active" : ""}`}
+              disabled={formattedJson === null}
+              title={formatJsonTitle(data?.truncated === true, formattedJson !== null)}
+              onClick={() => setFormatted(!formatted)}
+            >
+              Format
+            </button>
+          )}
           <button type="button" className={`btn btn-sm ${wrap ? "btn-active" : ""}`} onClick={() => setWrap(!wrap)}>
             Wrap
           </button>
@@ -501,7 +522,7 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
 
       {!loading && !error && data && mode === "view" && (
         <PreviewContent
-          data={data}
+          data={shownData ?? data}
           rendered={rendered}
           wrap={wrap}
           showOutline={effectiveOutline}
@@ -514,4 +535,9 @@ export function ViewerEditorModal({ path, initialMode, zIndex, onClose, onSaved,
       )}
     </Modal>
   );
+}
+
+function formatJsonTitle(truncated: boolean, formattable: boolean): string {
+  if (formattable) return "Pretty-print the JSON";
+  return truncated ? "Only the first 512 KB is loaded, too little to format" : "Not valid JSON";
 }

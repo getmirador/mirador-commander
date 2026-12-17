@@ -98,7 +98,7 @@ function HighlightedCode({
     if (!query.trim()) return;
     const mark = preRef.current?.querySelector<HTMLElement>(`mark[data-match-idx="${activeOrdinal}"]`);
     mark?.scrollIntoView({ block: "center", inline: "nearest" });
-  }, [query, activeOrdinal]);
+  }, [text, query, activeOrdinal]);
 
   return (
     <pre ref={preRef} className={`code-pre ${wrap ? "wrap" : ""}`}>

@@ -74,7 +74,7 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await expect(leftPane.locator('[data-entry-name="src"] .cell-size')).toHaveText("65 B");
     await expect(leftPane.locator('[data-entry-name="media"] .cell-size')).toHaveText("150 B");
     await expect(leftPane.locator('[data-entry-name="src"] .cell-size')).toHaveAttribute("title", /2 files, 0 subfolders/);
-    await expect(leftPane.locator(".pane-footer")).toContainText("470 B");
+    await expect(leftPane.locator(".pane-footer")).toContainText("532 B");
 
     // Sorting by Size uses the calculated folder sizes (asc: docs < src < media; desc: media > src > docs)
     await leftPane.locator(".col-hdr.col-size").click();
@@ -158,6 +158,32 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await dialog(page).getByRole("button", { name: "Edit (F4)" }).click();
     await dialog(page).getByRole("button", { name: "Split preview" }).click();
     await expect(dialog(page).locator(".editor-live-preview .md-article")).toContainText("Sample Project");
+    await dialog(page).getByRole("button", { name: "Close" }).click();
+  });
+
+  await test.step("pretty-prints minified JSON in the viewer with Format, with Find and Edit on the right text", async () => {
+    const minified = '{"version":4,"outputs":{"region":"eu-west-1"},"resources":[]}\n';
+    const pretty = '{\n  "version": 4,\n  "outputs": {\n    "region": "eu-west-1"\n  },\n  "resources": []\n}\n';
+    const codeText = () => dialog(page).locator(".code-pre").textContent();
+    await pane(page, "left").locator('[data-entry-name="state.json"]').dblclick();
+    await expect.poll(codeText).toBe(minified);
+
+    await dialog(page).getByRole("button", { name: "Format" }).click();
+    await expect.poll(codeText).toBe(pretty);
+    await expect.poll(() => dialog(page).locator(".line-numbers").textContent()).toBe("1\n2\n3\n4\n5\n6\n7\n8");
+
+    await dialog(page).getByRole("button", { name: "Find" }).click();
+    await dialog(page).getByLabel("Find in file").fill('"region": "eu');
+    await expect(dialog(page).locator(".find-mark.current")).toHaveText('"region": "eu');
+    await expect(dialog(page).locator(".qs-count")).toHaveText("1/1");
+
+    await dialog(page).getByRole("button", { name: "Format" }).click();
+    await expect.poll(codeText).toBe(minified);
+    await expect(dialog(page).locator(".qs-count")).toHaveText("0/0");
+
+    await dialog(page).getByRole("button", { name: "Format" }).click();
+    await dialog(page).getByRole("button", { name: "Edit (F4)" }).click();
+    await expect(dialog(page).getByLabel("File editor")).toHaveValue(minified);
     await dialog(page).getByRole("button", { name: "Close" }).click();
   });
 

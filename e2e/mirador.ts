@@ -60,6 +60,7 @@ export async function startHostWithCommander() {
       "",
     ].join("\n"),
   );
+  writeFileSync(join(host.projectDir, "state.json"), '{"version":4,"outputs":{"region":"eu-west-1"},"resources":[]}\n');
   writeFileSync(join(host.projectDir, "src", "alpha.ts"), "export const answer = 42;\n");
   writeFileSync(join(host.projectDir, "src", "beta.ts"), "export const magicNeedle = 'found-me';\n");
   writeFileSync(join(host.projectDir, "docs", "notes.txt"), "Initial notes.\n");
