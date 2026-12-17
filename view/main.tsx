@@ -21,8 +21,9 @@ import type {
 } from "../commander/model.ts";
 import { matchesPattern } from "../commander/pattern.ts";
 import { resolveQuickSearch } from "../commander/quick-search.ts";
-import { basenameOf, failureText, formatSize, parentOf, sendAction } from "./bridge.ts";
+import { basenameOf, failureText, parentOf, sendAction } from "./bridge.ts";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu.tsx";
+import { dirSizeCalcId, dirSizeRunToast, emptyDirSizeRunOutcome } from "./dir-size-run.ts";
 import {
   AskAgentDialog,
   ConflictDialog,
@@ -375,10 +376,13 @@ function CommanderApp() {
             }));
           }
         })
-        .catch(() => {})
+        .catch((err) => {
+          const reason = failureText(err);
+          showToast(reason ? `Couldn't measure ${basenameOf(path)}: ${reason}` : `Couldn't measure ${basenameOf(path)}`, true);
+        })
         .finally(() => adjustCalculating([path], -1));
     },
-    [adjustCalculating],
+    [adjustCalculating, showToast],
   );
 
   const calculatePaneDirSizes = useCallback(
@@ -395,15 +399,14 @@ function CommanderApp() {
         return;
       }
 
-      const calcId = `dirsize-${paneId}-${++dirSizeSeqRef.current}`;
+      const calcId = dirSizeCalcId(clientIdRef.current, paneId, ++dirSizeSeqRef.current);
       const run: DirSizeRun = { calcId, cancelled: false, pending: new Set(targetDirs) };
       dirSizeRunsRef.current[paneId] = run;
       setCalculatingPane((prev) => ({ ...prev, [paneId]: true }));
       adjustCalculating(targetDirs, 1);
 
       let nextIndex = 0;
-      let measuredCount = 0;
-      let totalBytes = 0;
+      const outcome = emptyDirSizeRunOutcome();
 
       const worker = async () => {
         while (!run.cancelled) {
@@ -412,16 +415,20 @@ function CommanderApp() {
           const path = targetDirs[idx]!;
           try {
             const res = await sendAction<DirSizeResult>({ kind: "dir-size", path, calcId });
-            if (!run.cancelled && !res.cancelled) {
-              measuredCount++;
-              totalBytes += res.size;
+            if (run.cancelled) return;
+            if (res.cancelled) {
+              outcome.cancelledByHost++;
+            } else {
+              outcome.measured++;
+              outcome.totalBytes += res.size;
               setDirSizes((prev) => ({
                 ...prev,
                 [path]: { size: res.size, files: res.files, folders: res.folders },
               }));
             }
-          } catch {
-            // Skip folders that disappeared or became unreadable mid-scan.
+          } catch (err) {
+            outcome.failed++;
+            outcome.firstFailure ||= failureText(err) || null;
           } finally {
             if (run.pending.delete(path)) adjustCalculating([path], -1);
           }
@@ -435,9 +442,8 @@ function CommanderApp() {
         dirSizeRunsRef.current[paneId] = null;
         setCalculatingPane((prev) => (prev[paneId] ? { ...prev, [paneId]: false } : prev));
       }
-      if (!run.cancelled && measuredCount > 0) {
-        showToast(`Calculated ${measuredCount} folder size${measuredCount === 1 ? "" : "s"} (${formatSize(totalBytes)})`);
-      }
+      const summary = run.cancelled ? null : dirSizeRunToast(outcome);
+      if (summary) showToast(summary.text, summary.failed);
     },
     [visibleLeft, visibleRight, cancelPaneDirSizes, adjustCalculating, showToast],
   );
