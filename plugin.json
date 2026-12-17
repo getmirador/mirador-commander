@@ -2,7 +2,7 @@
   "name": "commander",
   "title": "Commander",
   "icon": "icon.svg",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "api": 36,
   "scope": "workspace",
   "tagline": "Total Commander-style dual-pane file manager in a workspace tab and standalone window.",
