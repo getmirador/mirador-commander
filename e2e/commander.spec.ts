@@ -17,6 +17,7 @@ test.afterAll(async () => {
 });
 
 const tab = (page: Page) => page.frameLocator(".canvas-panel:visible .canvas-frame.workspace-tab iframe");
+const untilCommanderPainted = (page: Page) => helpers().untilFramePainted(page, page.locator(".canvas-panel:visible .canvas-frame.workspace-tab iframe"));
 const pane = (page: Page, side: "left" | "right") => tab(page).locator(`.pane[data-pane="${side}"]`);
 const dialog = (page: Page) => tab(page).getByRole("dialog");
 const toast = (page: Page) => tab(page).locator(".toast");
@@ -40,6 +41,7 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await page.locator(".canvas-panel:visible .workspace-tab-toggle", { hasText: "Commander" }).click();
     await expect(pane(page, "left").locator('[data-entry-name="README.md"]')).toBeVisible();
     await expect(pane(page, "right").locator('[data-entry-name="src"]')).toBeVisible();
+    await untilCommanderPainted(page);
 
     // Both panes should stretch to fill the full split width with no dead whitespace
     const [containerBox, leftBox, rightBox, toolbarBox] = await Promise.all([
@@ -217,6 +219,7 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await expect(page).toHaveURL(firstConvUrl);
     await expect(pane(page, "left").locator('[data-entry-name="alpha.ts"]')).toBeVisible();
     await expect(pane(page, "right").locator('[data-entry-name="notes.txt"]')).toBeVisible();
+    await untilCommanderPainted(page);
 
     // F7 create a folder in left pane (src/sub)
     await tab(page).locator(".fkey-bar").getByRole("button", { name: /Mkdir/ }).click();
@@ -326,16 +329,19 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await tab(page).locator(".toolbar").getByRole("button", { name: "Workspace", exact: true }).click();
     await expect(pane(page, "right").locator('[data-entry-name="docs"]')).toBeVisible();
     await pane(page, "right").locator('[data-entry-name="docs"]').click({ button: "right" });
+    const projectConversationUrl = page.url();
     await tab(page).getByRole("menu").getByRole("button", { name: /Open as workspace/ }).click();
 
     // Mirador adds `docs` as a workspace in the sidebar and switches to a conversation in it
     const sidebar = page.locator(".sidebar");
     await expect(sidebar.getByText("docs", { exact: true })).toBeVisible();
+    await expect(page).not.toHaveURL(projectConversationUrl);
     await expect(page.getByRole("textbox", { name: /Message/ })).toBeVisible();
 
     // Open Commander in the `docs` workspace and open `src` via toolbar Open as workspace button
     await page.locator(".canvas-panel:visible .workspace-tab-toggle", { hasText: "Commander" }).click();
-    await expect(pane(page, "left")).toBeVisible();
+    await expect(pane(page, "left").locator('[data-entry-name="notes.txt"]')).toBeVisible();
+    await untilCommanderPainted(page);
     await pane(page, "left").locator('[data-entry-name=".."]').dblclick();
     await expect(pane(page, "left").locator('[data-entry-name="src"]')).toBeVisible();
     await pane(page, "left").locator('[data-entry-name="src"]').click();
