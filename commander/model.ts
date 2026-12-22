@@ -114,7 +114,8 @@ export interface ConflictItem {
   sourceMtimeMs: number;
   targetSize: number;
   targetMtimeMs: number;
-  isDir: boolean;
+  sourceIsDir: boolean;
+  targetIsDir: boolean;
 }
 
 export interface TransferResult {

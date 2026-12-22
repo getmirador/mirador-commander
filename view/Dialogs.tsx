@@ -109,6 +109,7 @@ export function ConflictDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const first = conflicts[0]!;
+  const mergesFolders = operation === "copy" && conflicts.some(({ sourceIsDir, targetIsDir }) => sourceIsDir && targetIsDir);
 
   const resolveWith = async (policy: Exclude<ConflictPolicy, "ask">) => {
     if (busy) return;
@@ -153,14 +154,14 @@ export function ConflictDialog({
           <div className="conflict-label">Source</div>
           <div className="mono">{basenameOf(first.source)}</div>
           <div className="conflict-meta">
-            {first.isDir ? "Folder" : formatSize(first.sourceSize)} · {formatDate(first.sourceMtimeMs)}
+            {first.sourceIsDir ? "Folder" : formatSize(first.sourceSize)} · {formatDate(first.sourceMtimeMs)}
           </div>
         </div>
         <div className="conflict-card">
           <div className="conflict-label">Existing target</div>
           <div className="mono">{basenameOf(first.target)}</div>
           <div className="conflict-meta">
-            {first.isDir ? "Folder" : formatSize(first.targetSize)} · {formatDate(first.targetMtimeMs)}
+            {first.targetIsDir ? "Folder" : formatSize(first.targetSize)} · {formatDate(first.targetMtimeMs)}
           </div>
         </div>
       </div>
@@ -174,6 +175,9 @@ export function ConflictDialog({
           {conflicts.length > 6 && <li>…and {conflicts.length - 6} more</li>}
         </ul>
       )}
+      <p className="field-hint">
+        {mergesFolders ? "Overwrite merges folders of the same name: the files it replaces in them don't go to the Trash." : "What you overwrite goes to the Trash."}
+      </p>
     </Modal>
   );
 }

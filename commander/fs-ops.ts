@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, cp, lstat, mkdir, readdir, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import {
@@ -152,17 +152,61 @@ export async function uniquePathInDir(dir: string, name: string): Promise<string
   return candidate;
 }
 
-function isSameOrDescendant(source: string, destDir: string): boolean {
-  return isWithinDir(source, destDir);
+/** Where an entry really is: its folder with symlinks resolved, and its own name, so a symlink stays the link itself. */
+async function realEntryPath(path: string): Promise<string> {
+  return join(await realpath(dirname(path)), basename(path));
 }
 
+async function isSameEntry(source: string, target: string): Promise<boolean> {
+  return (await realEntryPath(source)) === (await realEntryPath(target));
+}
+
+async function isSameOrDescendant(source: string, destDir: string): Promise<boolean> {
+  return isWithinDir(await realpath(source), await realpath(destDir));
+}
+
+async function isDirectoryItself(path: string): Promise<boolean> {
+  return (await pathExists(path)) && (await lstat(path)).isDirectory();
+}
+
+/** Compares the folders themselves, since a path can spell the same folder in another letter case. */
+async function isInsideFolder(path: string, folder: string): Promise<boolean> {
+  const { dev, ino } = await stat(folder, { bigint: true });
+  let ancestor = await realpath(dirname(path));
+  while (true) {
+    const at = await stat(ancestor, { bigint: true });
+    if (at.dev === dev && at.ino === ino) return true;
+    if (dirname(ancestor) === ancestor) return false;
+    ancestor = dirname(ancestor);
+  }
+}
+
+/** Replacing a folder that holds one of the sources, as moving foo/foo up one level would, takes the source with it. */
+async function refuseReplacingSourcesFolder(sources: string[], destDir: string) {
+  for (const replacement of sources) {
+    const target = join(destDir, basename(replacement));
+    if (!(await isDirectoryItself(target)) || (await isSameEntry(replacement, target))) continue;
+    for (const source of sources) {
+      if (!(await isInsideFolder(source, target))) continue;
+      throw new Error(`"${basename(replacement)}" can't replace the folder that "${basename(source)}" is in. Choose Auto-rename instead.`);
+    }
+  }
+}
+
+const nameOnDisk = (name: string) => (CASE_INSENSITIVE_FS ? name.toLowerCase() : name);
+
+/** Sources that would land on an entry already there, or on a source of the same name before them. */
 async function detectConflicts(sources: string[], destDir: string): Promise<ConflictItem[]> {
   const conflicts: ConflictItem[] = [];
+  const arriving = new Map<string, string>();
   for (const source of sources) {
     const target = join(destDir, basename(source));
-    if (resolve(source) === resolve(target)) continue;
-    if (!(await pathExists(target))) continue;
-    const [srcStat, dstStat] = await Promise.all([lstat(source), lstat(target)]);
+    if (await isSameEntry(source, target)) continue;
+    const name = nameOnDisk(basename(source));
+    const inTheWay = (await pathExists(target)) ? target : arriving.get(name);
+    arriving.set(name, source);
+    if (!inTheWay) continue;
+    const [srcStat, dstStat] = await Promise.all([lstat(source), lstat(inTheWay)]);
     conflicts.push({
       source,
       target,
@@ -170,10 +214,15 @@ async function detectConflicts(sources: string[], destDir: string): Promise<Conf
       sourceMtimeMs: srcStat.mtimeMs,
       targetSize: dstStat.size,
       targetMtimeMs: dstStat.mtimeMs,
-      isDir: dstStat.isDirectory(),
+      sourceIsDir: srcStat.isDirectory(),
+      targetIsDir: dstStat.isDirectory(),
     });
   }
   return conflicts;
+}
+
+function refuseUnaskedOverwrite(policy: ConflictPolicy, name: string) {
+  if (policy === "ask") throw new Error(`"${name}" appeared in the target folder meanwhile. Try again.`);
 }
 
 export async function copyEntries(sources: string[], rawDestDir: string, policy: ConflictPolicy): Promise<TransferResult> {
@@ -199,7 +248,7 @@ export async function copyEntries(sources: string[], rawDestDir: string, policy:
     } catch {
       throw new Error(`Source not found: ${src}`);
     }
-    if (srcStat.isDirectory() && isSameOrDescendant(src, destDir)) {
+    if (srcStat.isDirectory() && (await isSameOrDescendant(src, destDir))) {
       throw new Error(`Cannot copy folder "${basename(src)}" into itself.`);
     }
   }
@@ -208,6 +257,7 @@ export async function copyEntries(sources: string[], rawDestDir: string, policy:
     const conflicts = await detectConflicts(sources, destDir);
     if (conflicts.length > 0) return { done: 0, skipped: 0, conflicts, createdPaths: [] };
   }
+  if (policy === "overwrite") await refuseReplacingSourcesFolder(sources, destDir);
 
   let done = 0;
   let skipped = 0;
@@ -216,7 +266,8 @@ export async function copyEntries(sources: string[], rawDestDir: string, policy:
   for (const source of sources) {
     const name = basename(source);
     let target = join(destDir, name);
-    if (resolve(source) === resolve(target)) {
+    let replaces = false;
+    if (await isSameEntry(source, target)) {
       target = await uniquePathInDir(destDir, name);
     } else if (await pathExists(target)) {
       if (policy === "skip") {
@@ -225,14 +276,50 @@ export async function copyEntries(sources: string[], rawDestDir: string, policy:
       }
       if (policy === "rename") {
         target = await uniquePathInDir(destDir, name);
+      } else {
+        refuseUnaskedOverwrite(policy, name);
+        const mergesFolders = (await isDirectoryItself(source)) && (await isDirectoryItself(target));
+        replaces = !mergesFolders;
       }
     }
-    await cp(source, target, { recursive: true, force: true, preserveTimestamps: true });
+    const copy = () => cp(source, target, { recursive: true, force: true, preserveTimestamps: true });
+    await (replaces ? replacing(target, copy) : copy());
     createdPaths.push(target);
     done++;
   }
 
   return { done, skipped, conflicts: [], createdPaths };
+}
+
+async function moveToTrash(target: string): Promise<TrashedItem> {
+  const trash = trashDirectory();
+  await mkdir(trash, { recursive: true });
+  const trashPath = await uniquePathInDir(trash, basename(target));
+  await moveCrossDeviceSafe(target, trashPath);
+  return { originalPath: target, trashPath };
+}
+
+/** The move across disks made a whole copy, but the original, or what is left of it, couldn't be removed. */
+class OriginalLeftBehind extends Error {
+  constructor(source: string, target: string, cause: unknown) {
+    super(`"${basename(source)}" is now at ${target}, but its original couldn't be removed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
+}
+
+/** Writes over an entry with the old one in the Trash; a write that fails puts the old one back. */
+async function replacing(target: string, write: () => Promise<void>) {
+  const { trashPath } = await moveToTrash(target);
+  try {
+    await write();
+  } catch (error) {
+    if (error instanceof OriginalLeftBehind) throw error;
+    await rm(target, { recursive: true, force: true })
+      .then(() => moveCrossDeviceSafe(trashPath, target))
+      .catch((restoreError: unknown) => {
+        throw new Error(`${error instanceof Error ? error.message : String(error)} What it was replacing is in the Trash: ${trashPath}`, { cause: restoreError });
+      });
+    throw error;
+  }
 }
 
 async function moveCrossDeviceSafe(source: string, target: string) {
@@ -241,9 +328,15 @@ async function moveCrossDeviceSafe(source: string, target: string) {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "EXDEV") throw error;
-    await cp(source, target, { recursive: true, force: true, preserveTimestamps: true });
-    await rm(source, { recursive: true, force: true });
+    await moveByCopying(source, target);
   }
+}
+
+export async function moveByCopying(source: string, target: string) {
+  await cp(source, target, { recursive: true, force: true, preserveTimestamps: true, verbatimSymlinks: true });
+  await rm(source, { recursive: true, force: true }).catch((error: unknown) => {
+    throw new OriginalLeftBehind(source, target, error);
+  });
 }
 
 export async function moveEntries(sources: string[], rawDestDir: string, policy: ConflictPolicy): Promise<TransferResult> {
@@ -262,7 +355,7 @@ export async function moveEntries(sources: string[], rawDestDir: string, policy:
     } catch {
       throw new Error(`Source not found: ${src}`);
     }
-    if (srcStat.isDirectory() && isSameOrDescendant(src, destDir)) {
+    if (srcStat.isDirectory() && (await isSameOrDescendant(src, destDir))) {
       throw new Error(`Cannot move folder "${basename(src)}" into itself.`);
     }
   }
@@ -271,6 +364,7 @@ export async function moveEntries(sources: string[], rawDestDir: string, policy:
     const conflicts = await detectConflicts(sources, destDir);
     if (conflicts.length > 0) return { done: 0, skipped: 0, conflicts, createdPaths: [] };
   }
+  if (policy === "overwrite") await refuseReplacingSourcesFolder(sources, destDir);
 
   let done = 0;
   let skipped = 0;
@@ -279,10 +373,11 @@ export async function moveEntries(sources: string[], rawDestDir: string, policy:
   for (const source of sources) {
     const name = basename(source);
     let target = join(destDir, name);
-    if (resolve(source) === resolve(target)) {
+    if (await isSameEntry(source, target)) {
       skipped++;
       continue;
     }
+    let replaces = false;
     if (await pathExists(target)) {
       if (policy === "skip") {
         skipped++;
@@ -290,11 +385,13 @@ export async function moveEntries(sources: string[], rawDestDir: string, policy:
       }
       if (policy === "rename") {
         target = await uniquePathInDir(destDir, name);
-      } else if (policy === "overwrite") {
-        await rm(target, { recursive: true, force: true });
+      } else {
+        refuseUnaskedOverwrite(policy, name);
+        replaces = true;
       }
     }
-    await moveCrossDeviceSafe(source, target);
+    const move = () => moveCrossDeviceSafe(source, target);
+    await (replaces ? replacing(target, move) : move());
     createdPaths.push(target);
     done++;
   }
@@ -374,14 +471,10 @@ export async function deleteEntries(paths: string[], permanent: boolean): Promis
     return { deleted, permanent: true, trashed };
   }
 
-  const trash = trashDirectory();
-  await mkdir(trash, { recursive: true });
   for (const raw of paths) {
     const target = expandPath(raw);
     if (!(await pathExists(target))) continue;
-    const dest = await uniquePathInDir(trash, basename(target));
-    await moveCrossDeviceSafe(target, dest);
-    trashed.push({ originalPath: target, trashPath: dest });
+    trashed.push(await moveToTrash(target));
     deleted++;
   }
   return { deleted, permanent: false, trashed };

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -11,6 +11,7 @@ import {
   deleteEntries,
   getEntryProperties,
   makeDirectory,
+  moveByCopying,
   moveEntries,
   readDirectory,
   renameEntry,
@@ -70,6 +71,129 @@ describe("fs-ops", () => {
     const overwriteRes = await copyEntries([src], dstDir, "overwrite");
     expect(overwriteRes.done).toBe(1);
     expect(readFileSync(join(dstDir, "note.txt"), "utf8")).toBe("new content");
+  });
+
+  test("overwriting puts the replaced file in the Trash", async () => {
+    const dstDir = join(root, "right");
+    for (const [name, transfer] of [["moved.txt", moveEntries], ["copied.txt", copyEntries]] as const) {
+      writeFileSync(join(root, "left", name), "new content");
+      writeFileSync(join(dstDir, name), "old content");
+      expect((await transfer([join(root, "left", name)], dstDir, "overwrite")).done).toBe(1);
+      expect(readFileSync(join(dstDir, name), "utf8")).toBe("new content");
+      expect(readFileSync(join(trashDir, name), "utf8")).toBe("old content");
+    }
+  });
+
+  test("a move that fails puts the file it was replacing back", async () => {
+    const locked = join(root, "left", "locked");
+    mkdirSync(locked);
+    writeFileSync(join(locked, "note.txt"), "new content");
+    writeFileSync(join(root, "right", "note.txt"), "old content");
+    chmodSync(locked, 0o500);
+    try {
+      await expect(moveEntries([join(locked, "note.txt")], join(root, "right"), "overwrite")).rejects.toThrow();
+    } finally {
+      chmodSync(locked, 0o700);
+    }
+    expect(readFileSync(join(root, "right", "note.txt"), "utf8")).toBe("old content");
+    expect(readFileSync(join(locked, "note.txt"), "utf8")).toBe("new content");
+  });
+
+  test("a file stays when it is moved over itself through a symlink to its folder", async () => {
+    const left = join(root, "left");
+    const alias = join(root, "alias");
+    symlinkSync(left, alias);
+    writeFileSync(join(left, "precious.txt"), "data");
+
+    expect((await moveEntries([join(left, "precious.txt")], alias, "ask")).conflicts).toEqual([]);
+    expect(await moveEntries([join(left, "precious.txt")], alias, "overwrite")).toMatchObject({ done: 0, skipped: 1 });
+    expect(readFileSync(join(left, "precious.txt"), "utf8")).toBe("data");
+
+    await copyEntries([join(left, "precious.txt")], alias, "overwrite");
+    expect(readFileSync(join(left, "precious (2).txt"), "utf8")).toBe("data");
+  });
+
+  test("a folder can't be moved into itself through a symlink", async () => {
+    const folder = join(root, "left", "nested");
+    mkdirSync(join(folder, "child"), { recursive: true });
+    symlinkSync(join(folder, "child"), join(root, "alias"));
+    await expect(moveEntries([folder], join(root, "alias"), "overwrite")).rejects.toThrow(/into itself/);
+    expect(existsSync(join(folder, "child"))).toBe(true);
+  });
+
+  test("a folder can't replace the folder of the same name it is in", async () => {
+    const outer = join(root, "left", "photos");
+    mkdirSync(join(outer, "photos"), { recursive: true });
+    writeFileSync(join(outer, "photos", "a.jpg"), "a");
+    await expect(moveEntries([join(outer, "photos")], join(root, "left"), "overwrite")).rejects.toThrow(/folder that "photos" is in/);
+    expect(readFileSync(join(outer, "photos", "a.jpg"), "utf8")).toBe("a");
+    expect((await moveEntries([join(outer, "photos")], join(root, "left"), "rename")).done).toBe(1);
+    expect(readFileSync(join(root, "left", "photos (2)", "a.jpg"), "utf8")).toBe("a");
+  });
+
+  test("a folder can't replace the one a source is in, however its name is spelled", async () => {
+    const outer = join(root, "left", "Photos");
+    mkdirSync(join(outer, "photos"), { recursive: true });
+    writeFileSync(join(outer, "photos", "a.jpg"), "a");
+    const sameFolder = existsSync(join(root, "left", "photos"));
+    const move = moveEntries([join(outer, "photos")], join(root, "left"), "overwrite");
+    if (sameFolder) await expect(move).rejects.toThrow(/folder that "photos" is in/);
+    else await move;
+    expect(readdirSync(join(root, "left")).sort()).toEqual(sameFolder ? ["Photos"] : ["Photos", "photos"]);
+
+    const other = join(root, "other", "album");
+    mkdirSync(other, { recursive: true });
+    mkdirSync(join(root, "right", "album"));
+    writeFileSync(join(root, "right", "album", "kept.txt"), "kept");
+    await expect(moveEntries([other, join(root, "right", "album", "kept.txt")], join(root, "right"), "overwrite")).rejects.toThrow(/folder that "kept.txt" is in/);
+    expect(readFileSync(join(root, "right", "album", "kept.txt"), "utf8")).toBe("kept");
+  });
+
+  test("two sources of the same name are a conflict to ask about, not a silent overwrite", async () => {
+    const sources = ["a", "b"].map((folder) => {
+      mkdirSync(join(root, folder));
+      writeFileSync(join(root, folder, "same.txt"), folder);
+      return join(root, folder, "same.txt");
+    });
+    for (const transfer of [copyEntries, moveEntries]) {
+      const { done, conflicts } = await transfer(sources, join(root, "right"), "ask");
+      expect([done, conflicts.map(({ source }) => source)]).toEqual([0, [sources[1]!]]);
+      expect(readdirSync(join(root, "right"))).toEqual([]);
+    }
+    await moveEntries(sources, join(root, "right"), "rename");
+    expect(readFileSync(join(root, "right", "same.txt"), "utf8")).toBe("a");
+    expect(readFileSync(join(root, "right", "same (2).txt"), "utf8")).toBe("b");
+  });
+
+  test("copying a folder over a file puts the file in the Trash", async () => {
+    mkdirSync(join(root, "left", "item"));
+    writeFileSync(join(root, "left", "item", "a.txt"), "a");
+    writeFileSync(join(root, "right", "item"), "old");
+    const { conflicts } = await copyEntries([join(root, "left", "item")], join(root, "right"), "ask");
+    expect(conflicts[0]).toMatchObject({ sourceIsDir: true, targetIsDir: false });
+    await copyEntries([join(root, "left", "item")], join(root, "right"), "overwrite");
+    expect(readFileSync(join(root, "right", "item", "a.txt"), "utf8")).toBe("a");
+    expect(readFileSync(join(trashDir, "item"), "utf8")).toBe("old");
+  });
+
+  test("a move to another disk keeps relative symlinks, and keeps the copy when the original can't be removed", async () => {
+    const source = join(root, "left", "project");
+    mkdirSync(join(source, "bin"), { recursive: true });
+    writeFileSync(join(source, "tool.js"), "tool");
+    symlinkSync("../tool.js", join(source, "bin", "tool"));
+    mkdirSync(join(source, "locked"));
+    writeFileSync(join(source, "locked", "x.txt"), "x");
+    chmodSync(join(source, "locked"), 0o500);
+    const target = join(root, "right", "project");
+    try {
+      await expect(moveByCopying(source, target)).rejects.toThrow(/is now at .* original couldn't be removed/);
+    } finally {
+      chmodSync(join(source, "locked"), 0o700);
+      chmodSync(join(target, "locked"), 0o700);
+    }
+    expect(readlinkSync(join(target, "bin", "tool"))).toBe("../tool.js");
+    expect(readFileSync(join(target, "bin", "tool"), "utf8")).toBe("tool");
+    expect(readFileSync(join(target, "locked", "x.txt"), "utf8")).toBe("x");
   });
 
   test("refuses to copy or move a directory into itself", async () => {
