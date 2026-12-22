@@ -153,6 +153,31 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await expect.poll(() => widthOf(leftPane, ".entry-row .cell-ext")).toBeCloseTo(extBefore!, 0);
   });
 
+  await test.step("keeps the split between the panes when a pane is clicked right after dragging it", async () => {
+    const leftPane = pane(page, "left");
+    const widthBefore = (await leftPane.boundingBox())!.width;
+    const splitter = (await tab(page).locator(".splitter").boundingBox())!;
+    const rightList = (await pane(page, "right").locator(".pane-list").boundingBox())!;
+    const [x, y] = [splitter.x + splitter.width / 2, splitter.y + splitter.height / 2];
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - 80, y, { steps: 5 });
+    await expect.poll(async () => (await leftPane.boundingBox())!.width).toBeCloseTo(widthBefore - 80, -1);
+    const widthDragged = (await leftPane.boundingBox())!.width;
+    await page.mouse.up();
+    await page.mouse.click(rightList.x + rightList.width / 2, rightList.y + rightList.height - 20);
+    await expect(pane(page, "right")).toHaveClass(/active/);
+
+    await page.reload();
+    await page.locator(".canvas-panel:visible .workspace-tab-toggle", { hasText: "Commander" }).click();
+    await expect(leftPane.locator('[data-entry-name="README.md"]')).toBeVisible();
+    await untilCommanderPainted(page);
+    expect((await leftPane.boundingBox())!.width).toBeCloseTo(widthDragged, 0);
+
+    await tab(page).locator(".splitter").dblclick();
+    await expect.poll(async () => (await leftPane.boundingBox())!.width).toBeCloseTo(widthBefore, 0);
+  });
+
   await test.step("renders HTML preview with inlined audio, plays MP3 inline, and supports Quick View (Ctrl+Q)", async () => {
     await pane(page, "left").locator('[data-entry-name="media"]').dblclick();
     await expect(pane(page, "left").locator('[data-entry-name="index.html"]')).toBeVisible();

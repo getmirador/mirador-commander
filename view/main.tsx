@@ -140,7 +140,6 @@ function CommanderApp() {
   const shellRef = useRef<HTMLDivElement>(null);
   const panesContainerRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const focusShell = useCallback(() => {
     shellRef.current?.focus({ preventScroll: true });
@@ -152,19 +151,14 @@ function CommanderApp() {
     toastTimerRef.current = setTimeout(() => setToast(null), TOAST_MS);
   }, []);
 
-  const persistLayout = useCallback((nextPanes: Record<PaneId, PaneState>, nextActive: PaneId, nextPrefs?: Partial<CommanderPrefs>, debounceMs = 0) => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    const sendSave = () => {
-      void sendAction({
-        kind: "save-layout",
-        panes: nextPanes,
-        activePane: nextActive,
-        clientId: clientIdRef.current,
-        prefs: nextPrefs,
-      }).catch(() => {});
-    };
-    if (debounceMs > 0) saveTimerRef.current = setTimeout(sendSave, debounceMs);
-    else sendSave();
+  const persistLayout = useCallback((nextPanes: Record<PaneId, PaneState>, nextActive: PaneId, nextPrefs?: Partial<CommanderPrefs>) => {
+    void sendAction({
+      kind: "save-layout",
+      panes: nextPanes,
+      activePane: nextActive,
+      clientId: clientIdRef.current,
+      prefs: nextPrefs,
+    }).catch(() => {});
   }, []);
 
   const refreshPane = useCallback(async (paneId: PaneId, tab: PaneTabState) => {
@@ -914,7 +908,7 @@ function CommanderApp() {
     };
     const onUp = () => {
       setDraggingSplit(false);
-      if (panes) persistLayout(panes, activePane, { splitRatio }, 100);
+      if (panes) persistLayout(panes, activePane, { splitRatio });
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
