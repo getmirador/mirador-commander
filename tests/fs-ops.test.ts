@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -82,6 +82,88 @@ describe("fs-ops", () => {
       expect(readFileSync(join(dstDir, name), "utf8")).toBe("new content");
       expect(readFileSync(join(trashDir, name), "utf8")).toBe("old content");
     }
+  });
+
+  test("copying a folder over one of its name merges them, and what it replaces goes to the Trash in one folder", async () => {
+    const [source, target] = [join(root, "left", "album"), join(root, "right", "album")];
+    for (const folder of [source, target]) mkdirSync(join(folder, "2025", "may"), { recursive: true });
+    for (const path of ["cover.jpg", "2025/may/a.jpg"]) {
+      writeFileSync(join(source, path), "new");
+      writeFileSync(join(target, path), "old");
+    }
+    writeFileSync(join(source, "2025", "b.jpg"), "added");
+    writeFileSync(join(target, "2025", "c.jpg"), "kept");
+    mkdirSync(join(target, "notes"));
+    writeFileSync(join(target, "notes", "x.txt"), "a folder where the copy has a file");
+    writeFileSync(join(source, "notes"), "file");
+
+    expect(await copyEntries([source], join(root, "right"), "overwrite")).toMatchObject({ done: 1, createdPaths: [target] });
+    const textOf = (...path: string[]) => readFileSync(join(...path), "utf8");
+    expect([textOf(target, "cover.jpg"), textOf(target, "2025/may/a.jpg"), textOf(target, "2025/b.jpg"), textOf(target, "2025/c.jpg"), textOf(target, "notes")]).toEqual(["new", "new", "added", "kept", "file"]);
+    expect(readdirSync(trashDir)).toEqual(["album"]);
+    expect([textOf(trashDir, "album/cover.jpg"), textOf(trashDir, "album/2025/may/a.jpg"), textOf(trashDir, "album/notes/x.txt")]).toEqual(["old", "old", "a folder where the copy has a file"]);
+    expect(existsSync(join(trashDir, "album", "2025", "c.jpg"))).toBe(false);
+  });
+
+  test("a merge that fails midway keeps the file it was replacing", async () => {
+    const [source, target] = [join(root, "left", "album"), join(root, "right", "album")];
+    for (const folder of [source, target]) mkdirSync(folder);
+    writeFileSync(join(source, "a.jpg"), "new");
+    writeFileSync(join(target, "a.jpg"), "old");
+    chmodSync(join(source, "a.jpg"), 0o000);
+    await expect(copyEntries([source], join(root, "right"), "overwrite")).rejects.toThrow();
+    expect(readFileSync(join(target, "a.jpg"), "utf8")).toBe("old");
+  });
+
+  test("a copied folder's symlinks name the paths they named", async () => {
+    const folder = join(root, "left", "site");
+    mkdirSync(folder);
+    writeFileSync(join(folder, "v2.txt"), "v2");
+    symlinkSync("v2.txt", join(folder, "latest"));
+    await copyEntries([folder], join(root, "right"), "ask");
+    expect(readlinkSync(join(root, "right", "site", "latest"))).toBe("v2.txt");
+    await copyEntries([join(folder, "latest")], join(root, "right"), "ask");
+    expect(readlinkSync(join(root, "right", "latest"))).toBe("v2.txt");
+  });
+
+  test("a merge keeps the names of the folders it merges into, in the Trash too", async () => {
+    mkdirSync(join(root, "right", "Album", "Sub"), { recursive: true });
+    writeFileSync(join(root, "right", "Album", "Sub", "A.TXT"), "old");
+    if (!existsSync(join(root, "right", "album"))) return;
+    mkdirSync(join(root, "left", "album", "sub"), { recursive: true });
+    writeFileSync(join(root, "left", "album", "sub", "a.txt"), "new");
+    await copyEntries([join(root, "left", "album")], join(root, "right"), "overwrite");
+    expect(readdirSync(join(root, "right"), { recursive: true }).sort()).toEqual(["Album", "Album/Sub", "Album/Sub/a.txt"]);
+    expect(readdirSync(trashDir, { recursive: true }).sort()).toEqual(["Album", "Album/Sub", "Album/Sub/A.TXT"]);
+  });
+
+  describe("a failed overwrite brings the old entry back under the name it had", () => {
+    const writeOld = (path: string) => writeFileSync(path, "old");
+    const kinds: [string, string, string, (path: string) => void][] = [
+      ["a file", "Note.TXT", "note.txt", writeOld],
+      ["a file that can't be read", "Note.TXT", "note.txt", (path) => (writeOld(path), chmodSync(path, 0o000))],
+      ["a file with an accent written the other way", "Cafe\u0301.txt", "caf\u00e9.txt", writeOld],
+      ["a symlink", "Link", "link", (path) => symlinkSync("elsewhere", path)],
+      ["a folder that can't be read", "Album", "album", (path) => mkdirSync(path, { mode: 0o300 })],
+    ];
+    test.each(kinds)("%s", async (_kind, there, arriving, make) => {
+      const [left, right] = [join(root, "left"), join(root, "right")];
+      make(join(right, there));
+      writeFileSync(join(left, arriving), "new");
+      chmodSync(join(left, arriving), 0o000);
+      await expect(copyEntries([join(left, arriving)], right, "overwrite")).rejects.toThrow();
+      const names = readdirSync(right);
+      for (const name of names) if (lstatSync(join(right, name)).isDirectory()) chmodSync(join(right, name), 0o700);
+      expect(names).toEqual([there]);
+    });
+  });
+
+  test("a file that can't be read goes to the Trash too", async () => {
+    const locked = join(root, "left", "locked.txt");
+    writeFileSync(locked, "x");
+    chmodSync(locked, 0o000);
+    expect((await deleteEntries([locked], false)).deleted).toBe(1);
+    expect(readdirSync(trashDir)).toEqual(["locked.txt"]);
   });
 
   test("a move that fails puts the file it was replacing back", async () => {

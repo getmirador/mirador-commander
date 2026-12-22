@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { chmod, cp, lstat, mkdir, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import {
   calculateArchiveDirSize,
   extensionOf,
@@ -193,7 +193,8 @@ async function refuseReplacingSourcesFolder(sources: string[], destDir: string) 
   }
 }
 
-const nameOnDisk = (name: string) => (CASE_INSENSITIVE_FS ? name.toLowerCase() : name);
+/** What names of one entry have in common: macOS tells neither letter case nor the two ways to write an accent apart. */
+const nameOnDisk = (name: string) => (CASE_INSENSITIVE_FS ? name.normalize("NFC").toLowerCase() : name);
 
 /** Sources that would land on an entry already there, or on a source of the same name before them. */
 async function detectConflicts(sources: string[], destDir: string): Promise<ConflictItem[]> {
@@ -266,7 +267,6 @@ export async function copyEntries(sources: string[], rawDestDir: string, policy:
   for (const source of sources) {
     const name = basename(source);
     let target = join(destDir, name);
-    let replaces = false;
     if (await isSameEntry(source, target)) {
       target = await uniquePathInDir(destDir, name);
     } else if (await pathExists(target)) {
@@ -278,12 +278,9 @@ export async function copyEntries(sources: string[], rawDestDir: string, policy:
         target = await uniquePathInDir(destDir, name);
       } else {
         refuseUnaskedOverwrite(policy, name);
-        const mergesFolders = (await isDirectoryItself(source)) && (await isDirectoryItself(target));
-        replaces = !mergesFolders;
       }
     }
-    const copy = () => cp(source, target, { recursive: true, force: true, preserveTimestamps: true });
-    await (replaces ? replacing(target, copy) : copy());
+    await copyOver(source, target, inTheTrash);
     createdPaths.push(target);
     done++;
   }
@@ -291,12 +288,51 @@ export async function copyEntries(sources: string[], rawDestDir: string, policy:
   return { done, skipped, conflicts: [], createdPaths };
 }
 
-async function moveToTrash(target: string): Promise<TrashedItem> {
+/** Copies an entry as it is: a symlink keeps the path it names. */
+const copyAsItIs = (source: string, target: string) => cp(source, target, { recursive: true, force: true, preserveTimestamps: true, verbatimSymlinks: true });
+
+/** Copies an entry to a path where one may be: folders are merged, anything else is replaced, the old one going where `trashPathFor` says. */
+async function copyOver(source: string, target: string, trashPathFor: TrashPathFor) {
+  if (!(await pathExists(target))) return copyAsItIs(source, target);
+  if (!(await isDirectoryItself(source)) || !(await isDirectoryItself(target))) return replacing(target, () => copyAsItIs(source, target), trashPathFor);
+  const folder = await asNamedOnDisk(target);
+  const trashPathInside = trashPathFor === inTheTrash ? togetherInTheTrash(folder) : trashPathFor;
+  for (const name of await readdir(source)) await copyOver(join(source, name), join(folder, name), trashPathInside);
+}
+
+type TrashPathFor = (target: string) => Promise<string>;
+
+async function inTheTrash(target: string): Promise<string> {
   const trash = trashDirectory();
   await mkdir(trash, { recursive: true });
-  const trashPath = await uniquePathInDir(trash, basename(target));
-  await moveCrossDeviceSafe(target, trashPath);
-  return { originalPath: target, trashPath };
+  return uniquePathInDir(trash, basename(target));
+}
+
+/** What a merge replaces in a folder goes into one folder of that name in the Trash, each entry at the place it had. */
+function togetherInTheTrash(folder: string): TrashPathFor {
+  let folderInTrash: string | undefined;
+  return async (target) => {
+    folderInTrash ??= await inTheTrash(folder);
+    const trashPath = join(folderInTrash, relative(folder, target));
+    await mkdir(dirname(trashPath), { recursive: true });
+    return uniquePathInDir(dirname(trashPath), basename(trashPath));
+  };
+}
+
+/** The entry's path with the name it has in its folder, which can differ from the one asked for in letter case or in how its accents are written. */
+async function asNamedOnDisk(path: string): Promise<string> {
+  const [folder, asked] = [dirname(path), basename(path)];
+  const quickAnswer = await realpath(path).catch(() => null);
+  if (quickAnswer && basename(quickAnswer) === asked) return path;
+  const names = await readdir(folder).catch((): string[] => []);
+  if (names.includes(asked)) return path;
+  return join(folder, names.find((name) => nameOnDisk(name) === nameOnDisk(asked)) ?? asked);
+}
+
+async function moveToTrash(originalPath: string, trashPathFor: TrashPathFor = inTheTrash): Promise<TrashedItem> {
+  const trashPath = await trashPathFor(originalPath);
+  await moveCrossDeviceSafe(originalPath, trashPath);
+  return { originalPath, trashPath };
 }
 
 /** The move across disks made a whole copy, but the original, or what is left of it, couldn't be removed. */
@@ -307,14 +343,14 @@ class OriginalLeftBehind extends Error {
 }
 
 /** Writes over an entry with the old one in the Trash; a write that fails puts the old one back. */
-async function replacing(target: string, write: () => Promise<void>) {
-  const { trashPath } = await moveToTrash(target);
+async function replacing(target: string, write: () => Promise<void>, trashPathFor?: TrashPathFor) {
+  const { originalPath, trashPath } = await moveToTrash(await asNamedOnDisk(target), trashPathFor);
   try {
     await write();
   } catch (error) {
     if (error instanceof OriginalLeftBehind) throw error;
     await rm(target, { recursive: true, force: true })
-      .then(() => moveCrossDeviceSafe(trashPath, target))
+      .then(() => moveCrossDeviceSafe(trashPath, originalPath))
       .catch((restoreError: unknown) => {
         throw new Error(`${error instanceof Error ? error.message : String(error)} What it was replacing is in the Trash: ${trashPath}`, { cause: restoreError });
       });
@@ -333,7 +369,7 @@ async function moveCrossDeviceSafe(source: string, target: string) {
 }
 
 export async function moveByCopying(source: string, target: string) {
-  await cp(source, target, { recursive: true, force: true, preserveTimestamps: true, verbatimSymlinks: true });
+  await copyAsItIs(source, target);
   await rm(source, { recursive: true, force: true }).catch((error: unknown) => {
     throw new OriginalLeftBehind(source, target, error);
   });

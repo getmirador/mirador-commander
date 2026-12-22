@@ -176,7 +176,7 @@ export function ConflictDialog({
         </ul>
       )}
       <p className="field-hint">
-        {mergesFolders ? "Overwrite merges folders of the same name: the files it replaces in them don't go to the Trash." : "What you overwrite goes to the Trash."}
+        {mergesFolders ? "Overwrite merges folders of the same name. The files it replaces in them go to the Trash." : "What you overwrite goes to the Trash."}
       </p>
     </Modal>
   );
