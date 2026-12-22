@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { helpers, startHostWithCommander, type TestHost } from "./mirador.ts";
 
 let host: TestHost;
@@ -21,6 +21,18 @@ const untilCommanderPainted = (page: Page) => helpers().untilFramePainted(page, 
 const pane = (page: Page, side: "left" | "right") => tab(page).locator(`.pane[data-pane="${side}"]`);
 const dialog = (page: Page) => tab(page).getByRole("dialog");
 const toast = (page: Page) => tab(page).locator(".toast");
+
+const widthOf = async (inPane: Locator, cell: string) => (await inPane.locator(cell).first().boundingBox())!.width;
+
+async function dragColumnEdge(page: Page, inPane: Locator, column: "ext" | "size" | "date", distance: number) {
+  const edge = (await inPane.locator(`.col-edge.col-${column}`).boundingBox())!;
+  const x = edge.x + edge.width / 2;
+  const y = edge.y + edge.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + distance, y, { steps: 5 });
+  await page.mouse.up();
+}
 
 async function openConversation(page: Page) {
   const { addWorkspace, createProfile, signIn } = helpers();
@@ -113,6 +125,32 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await tab(page).locator(".toolbar").getByRole("button", { name: "Shortcuts" }).click();
     await expect(dialog(page)).toContainText("Alt+Shift+Enter");
     await dialog(page).getByRole("button", { name: "Close" }).click();
+  });
+
+  await test.step("resizes the columns by dragging the header edges, keeps the widths, and resets them on double-click", async () => {
+    const [leftPane, rightPane] = [pane(page, "left"), pane(page, "right")];
+    const [nameBefore, extBefore, sizeBefore] = await Promise.all([".col-name", ".col-ext", ".col-size"].map((column) => widthOf(leftPane, `.col-hdr${column}`)));
+    const sortedNames = () => leftPane.locator(".entry-row").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-entry-name")));
+    const namesBefore = await sortedNames();
+
+    await dragColumnEdge(page, leftPane, "ext", -60);
+    for (const resizedPane of [leftPane, rightPane]) {
+      await expect.poll(() => widthOf(resizedPane, ".col-hdr.col-ext")).toBeCloseTo(extBefore! + 60, 0);
+      await expect.poll(() => widthOf(resizedPane, ".entry-row .cell-ext")).toBeCloseTo(extBefore! + 60, 0);
+    }
+    expect(await widthOf(leftPane, ".col-hdr.col-name")).toBeCloseTo(nameBefore! - 60, 0);
+    expect(await widthOf(leftPane, ".col-hdr.col-size")).toBeCloseTo(sizeBefore!, 0);
+    expect(await sortedNames()).toEqual(namesBefore);
+
+    await page.reload();
+    await page.locator(".canvas-panel:visible .workspace-tab-toggle", { hasText: "Commander" }).click();
+    await expect(leftPane.locator('[data-entry-name="README.md"]')).toBeVisible();
+    await untilCommanderPainted(page);
+    expect(await widthOf(leftPane, ".col-hdr.col-ext")).toBeCloseTo(extBefore! + 60, 0);
+
+    await leftPane.locator(".col-edge.col-ext").dblclick();
+    await expect.poll(() => widthOf(leftPane, ".col-hdr.col-ext")).toBeCloseTo(extBefore!, 0);
+    await expect.poll(() => widthOf(leftPane, ".entry-row .cell-ext")).toBeCloseTo(extBefore!, 0);
   });
 
   await test.step("renders HTML preview with inlined audio, plays MP3 inline, and supports Quick View (Ctrl+Q)", async () => {
@@ -357,6 +395,26 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await expect(winFrame.locator('.pane[data-pane="right"]')).toBeVisible();
     await expect(winFrame.locator(".toolbar").getByRole("button", { name: "Folder sizes" })).toBeVisible();
     await expect(winFrame.locator(".toolbar").getByRole("button", { name: "Open as workspace" })).toBeVisible();
+
+    // The window is wide enough for the Date column, which resizes as well
+    const leftPane = winFrame.locator('.pane[data-pane="left"]');
+    await expect(leftPane.locator(".entry-row[data-entry-path] .cell-date").first()).toBeVisible();
+    const cutDates = () => leftPane.locator(".cell-date").evaluateAll((cells) => cells.filter((cell) => cell.scrollWidth > cell.clientWidth).length);
+    expect(await cutDates()).toBe(0);
+    await helpers().untilFramePainted(winPage, winPage.locator(".canvas-frame iframe"));
+    const [sizeBefore, dateBefore] = await Promise.all([".col-size", ".col-date"].map((column) => widthOf(leftPane, `.col-hdr${column}`)));
+    await dragColumnEdge(winPage, leftPane, "date", 20);
+    await expect.poll(() => widthOf(leftPane, ".entry-row .cell-date")).toBeCloseTo(dateBefore! - 20, 0);
+    await expect.poll(() => widthOf(leftPane, ".entry-row .cell-size")).toBeCloseTo(sizeBefore! + 20, 0);
+
+    // Resizing while a narrow window hides the Date column keeps the width it had
+    await winPage.setViewportSize({ width: 700, height: 1000 });
+    await expect(leftPane.locator(".col-hdr.col-date")).toBeHidden();
+    const narrowExt = await widthOf(leftPane, ".col-hdr.col-ext");
+    await dragColumnEdge(winPage, leftPane, "ext", -30);
+    await expect.poll(() => widthOf(leftPane, ".col-hdr.col-ext")).toBeCloseTo(narrowExt + 30, 0);
+    await winPage.setViewportSize({ width: 1600, height: 1000 });
+    await expect.poll(() => widthOf(leftPane, ".col-hdr.col-date")).toBeCloseTo(dateBefore! - 20, 0);
     await winPage.close();
   });
 });

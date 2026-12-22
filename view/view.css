@@ -355,7 +355,7 @@ html, body, #root {
 /* Column headers */
 .pane-columns {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) 54px 78px 118px;
+  grid-template-columns: minmax(90px, 1fr) minmax(0, var(--col-ext, 54px)) minmax(0, var(--col-size, 78px)) minmax(0, var(--col-date, 124px));
   padding: 0 8px;
   height: 24px;
   background: var(--mirador-panel-2, #1f242e);
@@ -377,6 +377,8 @@ html, body, #root {
   letter-spacing: 0.03em;
   cursor: pointer;
   text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
 }
 
 .col-hdr:hover {
@@ -385,6 +387,25 @@ html, body, #root {
 
 .col-size, .col-date {
   justify-content: flex-end;
+}
+
+.col-name { grid-area: 1 / 1; }
+.col-ext { grid-area: 1 / 2; }
+.col-size { grid-area: 1 / 3; }
+.col-date { grid-area: 1 / 4; }
+
+.col-edge {
+  justify-self: start;
+  width: 9px;
+  margin-left: -5px;
+  background: linear-gradient(var(--mirador-border, #282d39) 0 0) center / 1px 60% no-repeat;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 1;
+}
+
+.col-edge:hover, .col-edge:active {
+  background: linear-gradient(var(--mirador-accent, #6f8fff) 0 0) center / 2px 100% no-repeat;
 }
 
 .sort-arrow {
@@ -407,7 +428,7 @@ html, body, #root {
 
 .entry-row {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) 54px 78px 118px;
+  grid-template-columns: minmax(90px, 1fr) minmax(0, var(--col-ext, 54px)) minmax(0, var(--col-size, 78px)) minmax(0, var(--col-date, 124px));
   align-items: center;
   padding: 0 8px;
   height: 24px;
@@ -510,6 +531,8 @@ html, body, #root {
   font-family: var(--mirador-mono, ui-monospace, monospace);
   font-size: 11.5px;
   color: var(--mirador-muted, #949ba8);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
@@ -2066,7 +2089,7 @@ html, body, #root {
 
 @media (max-width: 760px) {
   .pane-columns, .entry-row {
-    grid-template-columns: minmax(90px, 1fr) 44px 68px;
+    grid-template-columns: minmax(90px, 1fr) minmax(0, var(--col-ext, 44px)) minmax(0, var(--col-size, 68px));
   }
   .col-date, .cell-date {
     display: none;

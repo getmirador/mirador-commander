@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename } from "node:path";
 import type { CanvasPluginStorage, PluginWorkspace } from "../mirador/api.ts";
 import { packArchive, unpackArchive } from "./archives.ts";
+import { columnWidthsFrom, savedColumnWidths } from "./columns.ts";
 import { compareDirectories } from "./compare.ts";
 import {
   calculateDirSize,
@@ -100,6 +101,7 @@ function readPrefs(sharedStorage: CanvasPluginStorage): CommanderPrefs {
   const record = raw as Partial<CommanderPrefs>;
   return {
     splitRatio: typeof record.splitRatio === "number" && record.splitRatio >= 0.2 && record.splitRatio <= 0.8 ? record.splitRatio : DEFAULT_PREFS.splitRatio,
+    columnWidths: columnWidthsFrom(record.columnWidths),
   };
 }
 
@@ -262,7 +264,12 @@ export async function handleCommanderAction(rawAction: unknown, options: ScopeOp
       };
       options.storage.set(layoutKey, next);
       if (action.prefs) {
-        const merged: CommanderPrefs = { ...readPrefs(options.sharedStorage), ...action.prefs };
+        const saved = readPrefs(options.sharedStorage);
+        const merged: CommanderPrefs = {
+          ...saved,
+          ...action.prefs,
+          columnWidths: action.prefs.columnWidths ? savedColumnWidths(saved.columnWidths, action.prefs.columnWidths) : saved.columnWidths,
+        };
         options.sharedStorage.set(PREFS_KEY, merged);
       }
       options.onChanged();

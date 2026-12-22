@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import type { ColumnWidths } from "../commander/columns.ts";
 import type {
   ArchiveFormat,
   CommanderHostState,
+  CommanderPrefs,
   CompareDirsResult,
   ConflictItem,
   ConflictPolicy,
@@ -102,6 +104,7 @@ function CommanderApp() {
   const [panes, setPanes] = useState<Record<PaneId, PaneState> | null>(null);
   const [activePane, setActivePane] = useState<PaneId>("left");
   const [splitRatio, setSplitRatio] = useState(0.5);
+  const [columnWidths, setColumnWidths] = useState<ColumnWidths>({});
   const [quickView, setQuickView] = useState(false);
 
   const lastRevisionRef = useRef<number>(0);
@@ -149,7 +152,7 @@ function CommanderApp() {
     toastTimerRef.current = setTimeout(() => setToast(null), TOAST_MS);
   }, []);
 
-  const persistLayout = useCallback((nextPanes: Record<PaneId, PaneState>, nextActive: PaneId, nextRatio?: number, debounceMs = 0) => {
+  const persistLayout = useCallback((nextPanes: Record<PaneId, PaneState>, nextActive: PaneId, nextPrefs?: Partial<CommanderPrefs>, debounceMs = 0) => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     const sendSave = () => {
       void sendAction({
@@ -157,7 +160,7 @@ function CommanderApp() {
         panes: nextPanes,
         activePane: nextActive,
         clientId: clientIdRef.current,
-        ...(nextRatio !== undefined && { prefs: { splitRatio: nextRatio } }),
+        prefs: nextPrefs,
       }).catch(() => {});
     };
     if (debounceMs > 0) saveTimerRef.current = setTimeout(sendSave, debounceMs);
@@ -244,6 +247,8 @@ function CommanderApp() {
         setPanes(incoming.panes);
         setActivePane(incoming.activePane);
         setSplitRatio(incoming.prefs.splitRatio);
+        // A new build of the view shows before Mirador restarts, on a host that sends no widths yet.
+        if (incoming.prefs.columnWidths) setColumnWidths(incoming.prefs.columnWidths);
       }
 
       if (!isInitial && incoming.fsChangeSeq !== lastFsSeqRef.current) {
@@ -909,7 +914,7 @@ function CommanderApp() {
     };
     const onUp = () => {
       setDraggingSplit(false);
-      if (panes) persistLayout(panes, activePane, splitRatio, 100);
+      if (panes) persistLayout(panes, activePane, { splitRatio }, 100);
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -1095,6 +1100,7 @@ function CommanderApp() {
         filterText={filters[side].text}
         editingPath={editingPathPane === side}
         quickSearch={quickSearchDisplayFor(side)}
+        columnWidths={columnWidths}
         onActivate={() => activatePane(side)}
         onNavigate={(p) => navigatePane(side, p)}
         onBack={() => goBack(side)}
@@ -1104,6 +1110,11 @@ function CommanderApp() {
         onNewTab={() => newTab(side)}
         onCloseTab={(id) => closeTab(side, id)}
         onSort={(f) => toggleSort(side, f)}
+        onColumnsResize={setColumnWidths}
+        onColumnsResized={(widths) => {
+          setColumnWidths(widths);
+          persistLayout(panes, activePane, { columnWidths: widths });
+        }}
         onCursorChange={(idx) => {
           setQuickSearch(null);
           setCursors((prev) => ({ ...prev, [side]: idx }));
@@ -1181,7 +1192,7 @@ function CommanderApp() {
           onMouseDown={() => setDraggingSplit(true)}
           onDoubleClick={() => {
             setSplitRatio(0.5);
-            persistLayout(panes, activePane, 0.5);
+            persistLayout(panes, activePane, { splitRatio: 0.5 });
           }}
         />
 

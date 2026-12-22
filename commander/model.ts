@@ -1,3 +1,5 @@
+import type { ColumnWidths } from "./columns.ts";
+
 export type PaneId = "left" | "right";
 export type SortField = "name" | "ext" | "size" | "mtime";
 export type SortDir = "asc" | "desc";
@@ -70,10 +72,12 @@ export interface WorkspaceSummary {
 
 export interface CommanderPrefs {
   splitRatio: number;
+  columnWidths: ColumnWidths;
 }
 
 export const DEFAULT_PREFS: CommanderPrefs = {
   splitRatio: 0.5,
+  columnWidths: {},
 };
 
 /** State pushed from the host to the view via mirador.onState. */

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { SIZED_COLUMNS, type ColumnWidths } from "../commander/columns.ts";
 import type { DirectoryListing, DirSizeResult, FileEntry, PaneId, PaneState, PaneTabState, SortField } from "../commander/model.ts";
 import { matchesPattern } from "../commander/pattern.ts";
 import { sortEntries } from "../commander/sort.ts";
 import { buildBreadcrumbs, formatDate, formatSize } from "./bridge.ts";
+import { ColumnEdge } from "./ColumnEdge.tsx";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -40,6 +42,7 @@ export interface PaneViewProps {
   filterText: string;
   editingPath: boolean;
   quickSearch: QuickSearchDisplay | null;
+  columnWidths: ColumnWidths;
   onActivate(): void;
   onNavigate(path: string): void;
   onBack(): void;
@@ -49,6 +52,8 @@ export interface PaneViewProps {
   onNewTab(): void;
   onCloseTab(tabId: string): void;
   onSort(field: SortField): void;
+  onColumnsResize(widths: ColumnWidths): void;
+  onColumnsResized(widths: ColumnWidths): void;
   onCursorChange(index: number): void;
   onToggleSelect(path: string, index: number, range?: boolean): void;
   onOpenEntry(entry: FileEntry): void;
@@ -88,6 +93,10 @@ export function hasParentRow(listing: DirectoryListing | null, tab: PaneTabState
   return Boolean(listing?.parentPath);
 }
 
+function columnWidthProperties(widths: ColumnWidths): React.CSSProperties {
+  return Object.fromEntries(Object.entries(widths).map(([column, width]) => [`--col-${column}`, `${width}px`]));
+}
+
 export function PaneView(props: PaneViewProps) {
   const {
     paneId,
@@ -105,6 +114,7 @@ export function PaneView(props: PaneViewProps) {
     filterText,
     editingPath,
     quickSearch,
+    columnWidths,
     onActivate,
     onNavigate,
     onBack,
@@ -114,6 +124,8 @@ export function PaneView(props: PaneViewProps) {
     onNewTab,
     onCloseTab,
     onSort,
+    onColumnsResize,
+    onColumnsResized,
     onCursorChange,
     onToggleSelect,
     onOpenEntry,
@@ -262,6 +274,7 @@ export function PaneView(props: PaneViewProps) {
       className={`pane ${active ? "active" : ""}`}
       data-pane={paneId}
       aria-label={`${paneId === "left" ? "Left" : "Right"} pane`}
+      style={columnWidthProperties(columnWidths)}
       onMouseDown={onActivate}
     >
       {/* Folder Tabs */}
@@ -441,6 +454,16 @@ export function PaneView(props: PaneViewProps) {
         <button type="button" className="col-hdr col-date" onClick={() => onSort("mtime")}>
           Date {sortArrow("mtime")}
         </button>
+        {SIZED_COLUMNS.map((column) => (
+          <ColumnEdge
+            key={column}
+            column={column}
+            columnWidths={columnWidths}
+            onResize={onColumnsResize}
+            onResized={onColumnsResized}
+            onReset={() => onColumnsResized({})}
+          />
+        ))}
       </div>
 
       {/* File List */}

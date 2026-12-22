@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import host from "../host.ts";
 import type { CanvasPluginStorage, PluginWorkspace, WorkspaceTabContext } from "../mirador/api.ts";
-import type { CommanderHostState } from "../commander/model.ts";
+import type { CommanderHostState, CommanderPrefs } from "../commander/model.ts";
 
 function memoryStorage(): CanvasPluginStorage {
   const map = new Map<string, unknown>();
@@ -159,6 +159,15 @@ describe("host integration", () => {
     expect(afterSave.lastSavedBy).toBe("view-abc");
     expect(afterSave.revision).toBeGreaterThan(updatedState.revision);
     expect(afterSave.panes.right.tabs.every((t) => !t.virtualSearch)).toBe(true);
+
+    // Column widths and the split are saved apart, and neither save drops the other
+    const saveLayout = (prefs: Partial<CommanderPrefs>) =>
+      host.workspaceTab!.action!({ kind: "save-layout", panes: afterSave.panes, activePane: "left", prefs }, tabCtx);
+    await saveLayout({ columnWidths: { ext: 80, size: 60 } });
+    await saveLayout({ splitRatio: 0.3 });
+    expect(((await host.workspaceTab!.state(tabCtx)) as CommanderHostState).prefs).toEqual({ splitRatio: 0.3, columnWidths: { ext: 80, size: 60 } });
+    await saveLayout({ columnWidths: {} });
+    expect(((await host.workspaceTab!.state(tabCtx)) as CommanderHostState).prefs).toEqual({ splitRatio: 0.3, columnWidths: {} });
 
     // dir-size and dir-size-cancel host actions
     const measured = (await host.workspaceTab!.action!({ kind: "dir-size", path: subDir }, tabCtx)) as {
