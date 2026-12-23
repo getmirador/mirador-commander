@@ -442,4 +442,58 @@ test("Total Commander dual-pane file manager works in workspace tab and standalo
     await expect.poll(() => widthOf(leftPane, ".col-hdr.col-date")).toBeCloseTo(dateBefore! - 20, 0);
     await winPage.close();
   });
+
+  await test.step("starts a native OS file drag in Mirador Desktop for single and multi-selected rows", async () => {
+    const desktopPage = await page.context().newPage();
+    const sent = await helpers().actAsDesktopApp(desktopPage, { nonce: "commander-drag-nonce", items: [] });
+    await desktopPage.goto(page.url());
+    await desktopPage.locator(".canvas-panel:visible .workspace-tab-toggle", { hasText: "Commander" }).click();
+    const leftPane = pane(desktopPage, "left");
+    const alphaRow = leftPane.locator('[data-entry-name="alpha.ts"]');
+    const betaRow = leftPane.locator('[data-entry-name="beta.ts"]');
+    await expect(alphaRow).toBeVisible();
+    await expect(betaRow).toBeVisible();
+    await untilCommanderPainted(desktopPage);
+
+    const alphaPath = (await alphaRow.getAttribute("data-entry-path"))!;
+    const betaPath = (await betaRow.getAttribute("data-entry-path"))!;
+
+    // Single-row dragstart cancels default HTML5 drag and triggers desktop-start-file-drag with that file's path
+    const singlePrevented = await alphaRow.evaluate((el) => {
+      const event = new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+      el.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    expect(singlePrevented).toBe(true);
+    await expect
+      .poll(async () => (await sent()).filter((message) => message.type === "desktop-start-file-drag"))
+      .toEqual([{ type: "desktop-start-file-drag", nonce: "commander-drag-nonce", paths: [alphaPath] }]);
+
+    // Multi-select drags all marked paths together
+    await alphaRow.click({ modifiers: ["Meta"] });
+    await betaRow.click({ modifiers: ["Meta"] });
+    await betaRow.evaluate((el) => {
+      const event = new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+      el.dispatchEvent(event);
+    });
+    await expect
+      .poll(async () => (await sent()).filter((message) => message.type === "desktop-start-file-drag").at(-1))
+      .toEqual({ type: "desktop-start-file-drag", nonce: "commander-drag-nonce", paths: [alphaPath, betaPath] });
+
+    // Standalone Commander window also exposes native drag-out in Desktop mode
+    await desktopPage.goto(`${host.origin}/#/plugin/commander`);
+    const winFrame = desktopPage.frameLocator(".canvas-frame iframe");
+    const firstEntry = winFrame.locator('.pane[data-pane="left"] .entry-row[data-entry-path]').first();
+    await expect(firstEntry).toBeVisible();
+    const firstPath = (await firstEntry.getAttribute("data-entry-path"))!;
+    await firstEntry.evaluate((el) => {
+      const event = new DragEvent("dragstart", { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() });
+      el.dispatchEvent(event);
+    });
+    await expect
+      .poll(async () => (await sent()).filter((message) => message.type === "desktop-start-file-drag").at(-1))
+      .toEqual({ type: "desktop-start-file-drag", nonce: "commander-drag-nonce", paths: [firstPath] });
+
+    await desktopPage.close();
+  });
 });

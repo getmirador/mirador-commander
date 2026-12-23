@@ -26,6 +26,7 @@ import { resolveQuickSearch } from "../commander/quick-search.ts";
 import { basenameOf, failureText, parentOf, sendAction } from "./bridge.ts";
 import { ContextMenu, type ContextMenuState } from "./ContextMenu.tsx";
 import { dirSizeCalcId, dirSizeRunToast, emptyDirSizeRunOutcome } from "./dir-size-run.ts";
+import { matchesNativeDragDrop, type NativeDragRecord } from "./drag-out.ts";
 import {
   AskAgentDialog,
   ConflictDialog,
@@ -138,6 +139,39 @@ function CommanderApp() {
   const [draggingSplit, setDraggingSplit] = useState(false);
 
   const shellRef = useRef<HTMLDivElement>(null);
+  const nativeDragRef = useRef<NativeDragRecord | null>(null);
+
+  useEffect(() => {
+    const clear = () => {
+      nativeDragRef.current = null;
+    };
+    const clearOnEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") nativeDragRef.current = null;
+    };
+    const clearIfReleased = (e: PointerEvent) => {
+      if (nativeDragRef.current && e.buttons === 0) nativeDragRef.current = null;
+    };
+    window.addEventListener("pointerdown", clear, true);
+    window.addEventListener("keydown", clearOnEscape, true);
+    window.addEventListener("pointermove", clearIfReleased, true);
+    window.addEventListener("blur", clear);
+    return () => {
+      window.removeEventListener("pointerdown", clear, true);
+      window.removeEventListener("keydown", clearOnEscape, true);
+      window.removeEventListener("pointermove", clearIfReleased, true);
+      window.removeEventListener("blur", clear);
+    };
+  }, []);
+
+  const startNativeDrag = useCallback((paneId: PaneId, paths: string[], hasDirectory: boolean) => {
+    nativeDragRef.current = { paneId, paths, hasDirectory };
+  }, []);
+
+  const consumeNativeDrag = useCallback((dataTransfer: DataTransfer): NativeDragRecord | null => {
+    const current = nativeDragRef.current;
+    nativeDragRef.current = null;
+    return matchesNativeDragDrop(dataTransfer, current) ? current : null;
+  }, []);
   const panesContainerRef = useRef<HTMLDivElement>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -1121,6 +1155,8 @@ function CommanderApp() {
         onQuickSearchStep={(step) => quickSearch && applyQuickSearch(side, quickSearch.query, step)}
         onQuickSearchClose={() => setQuickSearch(null)}
         onDropEntries={(_src, paths, targetDir, copyMode) => void executeTransfer(copyMode ? "copy" : "move", paths, targetDir, "ask")}
+        onStartNativeDrag={startNativeDrag}
+        onConsumeNativeDrag={consumeNativeDrag}
         onContextMenu={(e, entry) => {
           e.preventDefault();
           setActivePane(side);

@@ -5,6 +5,7 @@ import { matchesPattern } from "../commander/pattern.ts";
 import { sortEntries } from "../commander/sort.ts";
 import { buildBreadcrumbs, formatDate, formatSize } from "./bridge.ts";
 import { ColumnEdge } from "./ColumnEdge.tsx";
+import { canUseNativeFileDrag, type NativeDragRecord } from "./drag-out.ts";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -63,6 +64,8 @@ export interface PaneViewProps {
   onQuickSearchStep(step: -1 | 1): void;
   onQuickSearchClose(): void;
   onDropEntries(sourcePane: PaneId, paths: string[], targetDir: string, copyMode: boolean): void;
+  onStartNativeDrag?(paneId: PaneId, paths: string[], hasDirectory: boolean): void;
+  onConsumeNativeDrag?(dataTransfer: DataTransfer): NativeDragRecord | null;
   onContextMenu(e: React.MouseEvent, entry: FileEntry | null): void;
   onReturnFocus(): void;
 }
@@ -135,6 +138,8 @@ export function PaneView(props: PaneViewProps) {
     onQuickSearchStep,
     onQuickSearchClose,
     onDropEntries,
+    onStartNativeDrag,
+    onConsumeNativeDrag,
     onContextMenu,
     onReturnFocus,
   } = props;
@@ -231,6 +236,14 @@ export function PaneView(props: PaneViewProps) {
 
   const handleDragStart = (e: React.DragEvent, entry: FileEntry) => {
     const dragPaths = selected.has(entry.path) ? [...selected] : [entry.path];
+    if (canUseNativeFileDrag(dragPaths, window.mirador)) {
+      e.preventDefault();
+      const dirPaths = new Set(entries.filter((item) => item.isDir).map((item) => item.path));
+      const hasDirectory = entry.isDir || dragPaths.some((p) => dirPaths.has(p));
+      onStartNativeDrag?.(paneId, dragPaths, hasDirectory);
+      window.mirador.startFileDrag!(dragPaths);
+      return;
+    }
     e.dataTransfer.setData("application/x-mirador-commander", JSON.stringify({ paneId, paths: dragPaths }));
     e.dataTransfer.setData("text/plain", dragPaths.join("\n"));
     e.dataTransfer.effectAllowed = "copyMove";
@@ -241,15 +254,23 @@ export function PaneView(props: PaneViewProps) {
     e.stopPropagation();
     setDragOverDir(null);
     const raw = e.dataTransfer.getData("application/x-mirador-commander");
-    if (!raw) return;
-    try {
-      const payload = JSON.parse(raw) as { paneId: PaneId; paths: string[] };
-      if (!Array.isArray(payload.paths) || payload.paths.length === 0) return;
-      onDropEntries(payload.paneId, payload.paths, targetDir, e.altKey || e.ctrlKey || e.metaKey);
-    } catch {
-      // Ignore invalid drag payload.
+    if (raw) {
+      try {
+        const payload = JSON.parse(raw) as { paneId: PaneId; paths: string[] };
+        if (!Array.isArray(payload.paths) || payload.paths.length === 0) return;
+        onDropEntries(payload.paneId, payload.paths, targetDir, e.altKey || e.ctrlKey || e.metaKey);
+      } catch {
+        // Ignore invalid drag payload.
+      }
+      return;
+    }
+    const nativePayload = onConsumeNativeDrag?.(e.dataTransfer) ?? null;
+    if (nativePayload) {
+      onDropEntries(nativePayload.paneId, nativePayload.paths, targetDir, e.altKey || e.ctrlKey || e.metaKey);
     }
   };
+
+  const canNativeDrag = typeof window.mirador?.startFileDrag === "function";
 
   const canBack = tab.historyIndex > 0;
   const canForward = tab.historyIndex < tab.history.length - 1;
@@ -534,7 +555,7 @@ export function PaneView(props: PaneViewProps) {
               data-row-index={rowIndex}
               data-entry-path={entry.path}
               data-entry-name={entry.name}
-              draggable={!isVirtualSearch}
+              draggable={!isVirtualSearch || (canNativeDrag && !entry.path.includes("::"))}
               className={`entry-row ${isCursor ? "cursor" : ""} ${isMarked ? "marked" : ""} ${entry.hidden ? "hidden-entry" : ""} ${entry.isDir ? "is-dir" : ""} ${dragOverDir === entry.path ? "drag-over-row" : ""}`}
               onClick={(e) => {
                 onCursorChange(rowIndex);

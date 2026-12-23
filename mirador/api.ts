@@ -95,6 +95,7 @@ export interface PluginViewBridge<State = unknown> {
   startConversation(text: string): Promise<void>;
   addToComposer(text: string): Promise<void>;
   openWorkspace?(path: string): Promise<void>;
+  startFileDrag?(paths: readonly string[]): void;
   openLink(url: string): void;
   setFullscreen?(on: boolean): void;
 }
