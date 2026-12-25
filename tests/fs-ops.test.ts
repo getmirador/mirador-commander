@@ -113,6 +113,73 @@ describe("fs-ops", () => {
     chmodSync(join(source, "a.jpg"), 0o000);
     await expect(copyEntries([source], join(root, "right"), "overwrite")).rejects.toThrow();
     expect(readFileSync(join(target, "a.jpg"), "utf8")).toBe("old");
+    expect(readdirSync(trashDir)).toEqual([]);
+  });
+
+  // The disk lists the names in a folder in an order of its own, so each of the two names takes each part in turn.
+  const partsInTurn = [["one", "two"], ["two", "one"]] as const;
+
+  test("a merge that fails midway leaves in the Trash what it replaced before, and no empty folders", async () => {
+    const leftInTheTrash: string[][] = [];
+    for (const [replaced, folder] of partsInTurn) {
+      const [source, target] = [join(root, "left", "album"), join(root, "right", "album")];
+      for (const album of [source, target]) {
+        mkdirSync(join(album, "2025"), { recursive: true });
+        for (const name of ["one", "two"]) {
+          if (name === folder) mkdirSync(join(album, "2025", folder));
+          else writeFileSync(join(album, "2025", replaced), album === source ? "new" : "old");
+        }
+        writeFileSync(join(album, "2025", folder, "b.jpg"), album === source ? "new" : "old");
+      }
+      chmodSync(join(source, "2025", folder, "b.jpg"), 0o000);
+      await expect(copyEntries([source], join(root, "right"), "overwrite")).rejects.toThrow();
+      expect(readFileSync(join(target, "2025", folder, "b.jpg"), "utf8")).toBe("old");
+      const cameFirst = readFileSync(join(target, "2025", replaced), "utf8") === "new";
+      const inTrash = (readdirSync(trashDir, { recursive: true }) as string[]).toSorted();
+      expect(inTrash).toEqual(cameFirst ? ["album", "album/2025", `album/2025/${replaced}`] : []);
+      leftInTheTrash.push(inTrash);
+      for (const folderToEmpty of [source, target, join(trashDir, "album")]) rmSync(folderToEmpty, { recursive: true, force: true });
+    }
+    expect(leftInTheTrash.filter(({ length }) => length > 0)).toHaveLength(1);
+  });
+
+  test("a merge that can't move what it replaces to the Trash leaves no empty folders there", async () => {
+    const [source, target] = [join(root, "left", "album"), join(root, "right", "album")];
+    for (const album of [source, target]) {
+      mkdirSync(join(album, "2025"), { recursive: true });
+      writeFileSync(join(album, "2025", "a.jpg"), album === source ? "new" : "old");
+    }
+    chmodSync(join(target, "2025"), 0o500);
+    try {
+      await expect(copyEntries([source], join(root, "right"), "overwrite")).rejects.toThrow();
+      expect(readFileSync(join(target, "2025", "a.jpg"), "utf8")).toBe("old");
+      expect(readdirSync(trashDir)).toEqual([]);
+    } finally {
+      chmodSync(join(target, "2025"), 0o700);
+    }
+  });
+
+  test("a folder whose copy fails after a read-only folder in it leaves the file it was replacing", async () => {
+    for (const [readOnly, unreadable] of partsInTurn) {
+      const [source, target] = [join(root, "left", "album"), join(root, "right", "album")];
+      const readOnlyFolders = [join(source, readOnly), join(source, readOnly, "deeper")];
+      mkdirSync(source, { recursive: true });
+      for (const name of ["one", "two"]) {
+        if (name === readOnly) mkdirSync(readOnlyFolders[1]!, { recursive: true });
+        else writeFileSync(join(source, unreadable), "never copied", { mode: 0o000 });
+      }
+      writeFileSync(join(source, readOnly, "deeper", "x.txt"), "x");
+      for (const folder of readOnlyFolders.toReversed()) chmodSync(folder, 0o500);
+      writeFileSync(target, "old");
+      try {
+        await expect(copyEntries([source], join(root, "right"), "overwrite")).rejects.toThrow();
+        expect(readFileSync(target, "utf8")).toBe("old");
+        expect(readdirSync(trashDir)).toEqual([]);
+      } finally {
+        for (const folder of readOnlyFolders) chmodSync(folder, 0o700);
+      }
+      for (const entry of [source, target]) rmSync(entry, { recursive: true });
+    }
   });
 
   test("a copied folder's symlinks name the paths they named", async () => {

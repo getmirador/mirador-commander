@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, cp, lstat, mkdir, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, readdir, readlink, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import {
@@ -331,7 +331,10 @@ async function asNamedOnDisk(path: string): Promise<string> {
 
 async function moveToTrash(originalPath: string, trashPathFor: TrashPathFor = inTheTrash): Promise<TrashedItem> {
   const trashPath = await trashPathFor(originalPath);
-  await moveCrossDeviceSafe(originalPath, trashPath);
+  await moveCrossDeviceSafe(originalPath, trashPath).catch(async (error: unknown) => {
+    await removeEmptyFoldersInTheTrash(dirname(trashPath));
+    throw error;
+  });
   return { originalPath, trashPath };
 }
 
@@ -342,6 +345,27 @@ class OriginalLeftBehind extends Error {
   }
 }
 
+/** The copy has the permissions of what it copies, and nothing can be removed from a read-only folder. */
+async function removeHalfMadeCopy(path: string) {
+  if (await isDirectoryItself(path)) await makeFoldersWritable(path);
+  await rm(path, { recursive: true, force: true });
+}
+
+async function makeFoldersWritable(folder: string) {
+  await chmod(folder, 0o700);
+  for (const entry of await readdir(folder, { withFileTypes: true })) {
+    if (entry.isDirectory()) await makeFoldersWritable(join(folder, entry.name));
+  }
+}
+
+/** Removes the folder and the ones it is in, up to the Trash itself, as long as they are empty. */
+async function removeEmptyFoldersInTheTrash(folder: string) {
+  const trash = trashDirectory();
+  if (relative(trash, folder) === "" || !isWithinDir(trash, folder)) return;
+  const removed = await rmdir(folder).then(() => true, () => false);
+  if (removed) await removeEmptyFoldersInTheTrash(dirname(folder));
+}
+
 /** Writes over an entry with the old one in the Trash; a write that fails puts the old one back. */
 async function replacing(target: string, write: () => Promise<void>, trashPathFor?: TrashPathFor) {
   const { originalPath, trashPath } = await moveToTrash(await asNamedOnDisk(target), trashPathFor);
@@ -349,8 +373,9 @@ async function replacing(target: string, write: () => Promise<void>, trashPathFo
     await write();
   } catch (error) {
     if (error instanceof OriginalLeftBehind) throw error;
-    await rm(target, { recursive: true, force: true })
+    await removeHalfMadeCopy(target)
       .then(() => moveCrossDeviceSafe(trashPath, originalPath))
+      .then(() => removeEmptyFoldersInTheTrash(dirname(trashPath)))
       .catch((restoreError: unknown) => {
         throw new Error(`${error instanceof Error ? error.message : String(error)} What it was replacing is in the Trash: ${trashPath}`, { cause: restoreError });
       });
